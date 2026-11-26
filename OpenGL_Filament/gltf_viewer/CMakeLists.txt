@@ -24,6 +24,12 @@
 #      cmake --build build --config Release
 #      或直接跑 build.bat
 #
+#  产出两个 exe（互不影响，各编各的）：
+#      modelviewer.exe       主程序：GLB 查看器 + 控制面板（src/main.cpp + src/ui.cpp）
+#      modelviewer_anim.exe  最小动画查看器：加载带动画的 glb 循环播放，验证 gltfio
+#                            的 Animator（骨骼蒙皮 / morph）。见 src/anim_main.cpp
+#      两者共用 configure_viewer() 里那套头目录 / 库 / /MT / assets 拷贝。
+#
 #  可覆盖的 cache 变量：
 #      -DFILAMENT_DIST=<预编译包根目录>         默认 third_party\filament-v1.77.3-windows
 #      -DFILAMENT_EXTRA_INCLUDE=<补充头根目录>  默认 third_party\filament-extra-include
@@ -127,7 +133,11 @@ endforeach()
 set(FL_INCLUDE_DIRS "${FILAMENT_DIST}/include")
 
 # release 包只装了公共头，这些私有头要从源码树抽出来补上（已放在 third_party 里）
-foreach(_d cgltf filabridge utils)
+#   cgltf      gltfio 解析 .glb 用
+#   filabridge / utils   filament 的公共头会 include 到它们
+#   stb        PBR 沙盒读贴图用 stbi_load —— 注意**只拷了头**：实现体在发布包的
+#              stb.lib 里，所以任何地方都不许 define STB_IMAGE_IMPLEMENTATION
+foreach(_d cgltf filabridge utils stb)
     if (NOT EXISTS "${FILAMENT_EXTRA_INCLUDE}/${_d}")
         message(FATAL_ERROR
             "缺补充头目录：${FILAMENT_EXTRA_INCLUDE}/${_d}\n"
@@ -153,10 +163,24 @@ file(MAKE_DIRECTORY "${MATERIAL_OUT_DIR}")
 # litTriangle.mat —— 调试三角形用的 lit 材质
 # groundGrid.mat  —— 阶段 2 的地面网格（接太阳阴影的那块板子）
 # uiBlit.mat      —— 阶段 3 的控制面板：ImGui 的 2D 贴图（filagui 用它画 UI）
+# pbrFull.mat     —— 全量 PBR 沙盒（modelviewer_pbr）：逐层可开关的 PBR 材质，
+#                    源头是官方 samples/sample_full_pbr.cpp 的运行时材质 ——
+#                    那份要 filamat::MaterialBuilder（运行时编 GLSL），而预编译
+#                    包里只有 filamat 的头没有 filamat.lib，所以照本工程一贯做法
+#                    由 matc 离线编译。
+# aabb.mat        —— 模型包围盒线框（面板 "显示 AABB"），unlit + 不写深度
 set(MATERIAL_SRCS
     litTriangle.mat
     groundGrid.mat
     uiBlit.mat
+    pbrFull.mat
+    aabb.mat
+    carPaint.mat        # 展厅：车身漆（清漆 + 视角变色 + 流光）
+    studioFloor.mat     # 展厅：镜面地板（SSR 反射车身的底子）
+    studioWall.mat      # 展厅：哑光背景墙
+    rectLight.mat       # 展厅：面光板（发光软箱，RectAreaLight 观感）
+    shadowlab.mat       # 阴影实验室：最朴素的 lit 画布（baseColor/roughness/metallic）
+    terrain.mat         # 西安地形：lit + 卫星影像 albedo 贴图
 )
 set(MATERIAL_BINS "")
 
@@ -186,10 +210,11 @@ add_custom_target(modelviewer-materials DEPENDS ${MATERIAL_BINS})
 set(IMGUI_DIR  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
 set(FILAGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/filagui")
 
-add_executable(modelviewer
-    src/main.cpp
-    src/ui.cpp                          # 阶段 3：控制面板（只画面板，不碰渲染状态）
-
+# ImGui 核心 + filagui 的源文件清单：modelviewer 和 modelviewer_pbr 共用
+# （两个 exe 都有控制面板）。imgui 的头照官方写法用 <imgui.h> 引用，所以
+# IMGUI_DIR 要进搜索路径；ui.cpp 里写的是 <filagui/ImGuiHelper.h>，所以 src\
+# 本身也要进搜索路径。
+set(UI_SRCS
     "${IMGUI_DIR}/imgui.cpp"
     "${IMGUI_DIR}/imgui_draw.cpp"
     "${IMGUI_DIR}/imgui_tables.cpp"
@@ -198,6 +223,72 @@ add_executable(modelviewer
 
     "${FILAGUI_DIR}/ImGuiHelper.cpp"    # ImGui draw list -> Filament 对象
     "${FILAGUI_DIR}/ImGuiExtensions.cpp"
+)
+set(UI_INCLUDE_DIRS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${IMGUI_DIR}"
+)
+
+# ---------------------------------------------------------------------------
+# 两个 exe 共用的编译 / 链接设置
+#
+# 本来这些是写死在 modelviewer 上的；加第二个 exe（modelviewer_anim）之后抽成
+# 函数，免得同一套 Filament 头目录、库清单、/MT、外部头降噪要维护两份。
+# 目标各自特有的东西（ImGui 头目录、材质依赖、汉字体检）留在调用点。
+# ---------------------------------------------------------------------------
+function(configure_viewer tgt)
+    # 用自己的 main()（控制台子系统），printf 直接可见，方便调试。
+    # （若以后改成无控制台窗口，这里设 TRUE；但那会看不到 printf 输出。）
+    set_target_properties(${tgt} PROPERTIES WIN32_EXECUTABLE FALSE)
+
+    # 必须与预编译库一致：/MT（Debug 配置已被上面的 CMAKE_CONFIGURATION_TYPES 去掉，
+    # 所以这里不需要 $<CONFIG:Debug> 分支）
+    set_property(TARGET ${tgt} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+
+    # SYSTEM：希望把 Filament 头文件当系统头，抑制它们内部的 C4244/C4267 噪音。
+    # 注意 CMake 3.22 的 VS 生成器不会把它转成 /external:I，所以要手动补一遍。
+    target_include_directories(${tgt} SYSTEM PRIVATE ${FL_INCLUDE_DIRS})
+
+    target_link_libraries(${tgt} PRIVATE
+        ${FL_LIB_PATHS}
+        opengl32    # OpenGL 后端
+        gdi32 user32 shell32
+        # shlwapi：gltfio 的 ResourceLoader 用了 utils::Path 解析资源路径，
+        # 而 utils::Path::isAbsolute() 调的是 shlwapi 的 PathIsRelativeA。
+        # 只画三角形时不会拉进 Path.cpp.obj，接上 gltfio 才会暴露出来（LNK2019）。
+        shlwapi
+    )
+
+    if (MSVC)
+        # source 文件是 UTF-8（含中文注释），不加 /utf-8 会有一堆 C4819
+        target_compile_options(${tgt} PRIVATE /utf-8 /W3)
+
+        # CMake 3.22 的 VS 生成器忽略 SYSTEM，手动把 Filament 头目录标成 external，
+        # 这样它们内部的模板警告不会糊满输出，而自己代码里的警告照样保留。
+        foreach(_d ${FL_INCLUDE_DIRS})
+            target_compile_options(${tgt} PRIVATE "/external:I${_d}")
+        endforeach()
+        target_compile_options(${tgt} PRIVATE /external:anglebrackets /external:W0)
+
+        # RelWithDebInfo 下链接器会为预编译 .lib 里的每个 .obj 找 PDB，而官方包不发布
+        # PDB，于是刷出上百条 LNK4099。它只说明第三方没带调试信息，不影响调试自己的
+        # 代码，屏蔽掉以保持输出干净。（Release 不开 /DEBUG，本来就不会出现。）
+        target_link_options(${tgt} PRIVATE /ignore:4099)
+    endif()
+
+    # 把 assets/ 拷到 exe 旁边（模型 + IBL），这样程序里直接用相对路径
+    add_custom_command(TARGET ${tgt} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+                "$<TARGET_FILE_DIR:${tgt}>/assets"
+        COMMENT "复制 assets 到 ${tgt} 的输出目录")
+endfunction()
+
+add_executable(modelviewer
+    src/main.cpp
+    src/ui.cpp                          # 阶段 3：控制面板（只画面板，不碰渲染状态）
+
+    ${UI_SRCS}
 )
 
 # 材质必须先编好
@@ -212,68 +303,23 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "/D_CRT_SECURE_NO_WARNINGS;/wd4244;/wd4267"
 )
 
-# 用自己的 main()（控制台子系统），printf 直接可见，方便调试。
-# （若以后改成无控制台窗口，这里设 TRUE；但那会看不到 printf 输出。）
-set_target_properties(modelviewer PROPERTIES WIN32_EXECUTABLE FALSE)
+configure_viewer(modelviewer)
 
-# 必须与预编译库一致：/MT（Debug 配置已被上面的 CMAKE_CONFIGURATION_TYPES 去掉，
-# 所以这里不需要 $<CONFIG:Debug> 分支）
-set_property(TARGET modelviewer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-
-# SYSTEM：希望把 Filament 头文件当系统头，抑制它们内部的 C4244/C4267 噪音。
-# 注意 CMake 3.22 的 VS 生成器不会把它转成 /external:I，所以要手动补一遍。
-target_include_directories(modelviewer SYSTEM PRIVATE ${FL_INCLUDE_DIRS})
-
-# 自己的头：ui.cpp 里是 `#include <filagui/ImGuiHelper.h>`（和官方写法一致），
-# 所以要把 src\ 本身放进搜索路径；imgui 的头在 third_party\imgui。
-target_include_directories(modelviewer PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${IMGUI_DIR}"
-)
-
-target_link_libraries(modelviewer PRIVATE
-    ${FL_LIB_PATHS}
-    opengl32    # OpenGL 后端
-    gdi32 user32 shell32
-    # shlwapi：gltfio 的 ResourceLoader 用了 utils::Path 解析资源路径，
-    # 而 utils::Path::isAbsolute() 调的是 shlwapi 的 PathIsRelativeA。
-    # 只画三角形时不会拉进 Path.cpp.obj，接上 gltfio 才会暴露出来（LNK2019）。
-    shlwapi
-)
-
-if (MSVC)
-    # source 文件是 UTF-8（含中文注释），不加 /utf-8 会有一堆 C4819
-    target_compile_options(modelviewer PRIVATE /utf-8 /W3)
-
-    # CMake 3.22 的 VS 生成器忽略 SYSTEM，手动把 Filament 头目录标成 external，
-    # 这样它们内部的模板警告不会糊满输出，而自己代码里的警告照样保留。
-    foreach(_d ${FL_INCLUDE_DIRS})
-        target_compile_options(modelviewer PRIVATE "/external:I${_d}")
-    endforeach()
-    target_compile_options(modelviewer PRIVATE /external:anglebrackets /external:W0)
-
-    # RelWithDebInfo 下链接器会为预编译 .lib 里的每个 .obj 找 PDB，而官方包不发布 PDB，
-    # 于是刷出上百条 LNK4099（"未找到 filament.pdb"）。它只说明第三方没带调试信息，
-    # 不影响调试自己的代码，屏蔽掉以保持输出干净。
-    # （Release 不开 /DEBUG，本来就不会出现，加着无害。）
-    target_link_options(modelviewer PRIVATE /ignore:4099)
-endif()
+target_include_directories(modelviewer PRIVATE ${UI_INCLUDE_DIRS})
 
 # ---------------------------------------------------------------------------
 # 6. 把 assets/ 和编译好的 .filamat 拷到 exe 旁边
 #    这样程序里可以直接用 "assets/..." 和 "materials/..." 相对路径，
 #    从哪个工作目录启动都不怕。
+#    （assets/ 那一半在 configure_viewer 里，这里补材质。）
 # ---------------------------------------------------------------------------
 add_custom_command(TARGET modelviewer POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/assets"
-            "$<TARGET_FILE_DIR:modelviewer>/assets"
     COMMAND ${CMAKE_COMMAND} -E make_directory
             "$<TARGET_FILE_DIR:modelviewer>/materials"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${MATERIAL_BINS}
             "$<TARGET_FILE_DIR:modelviewer>/materials/"
-    COMMENT "复制 assets / 材质 到可执行文件目录")
+    COMMENT "复制材质到可执行文件目录")
 
 # ---------------------------------------------------------------------------
 # 7. 面板汉字体检（见 tools/check-ui-glyphs.ps1）
@@ -292,3 +338,285 @@ if(POWERSHELL_EXE)
 else()
     message(WARNING "找不到 powershell，跳过面板汉字体检（tools/check-ui-glyphs.ps1）")
 endif()
+
+# ---------------------------------------------------------------------------
+# 8. 第二个目标：modelviewer_anim —— 最小"模型动画"查看器
+#
+#    只干一件事：加载带动画的 glb，循环播放。用来验证 gltfio 的 Animator
+#    （骨骼蒙皮 / morph）这条链路，跟 modelviewer 完全独立 —— 它怎么改都不会
+#    碰到那个已经验证过的东西，反过来也一样。
+#
+#    所以它**故意不要**：ImGui / filagui / 材质（.filamat，ubershader 是预编译
+#    归档，不需要材质文件）/ 地面网格 / 拖放 / 面板。也因此它不依赖
+#    modelviewer-materials，编译和链接都快。
+#    共用的是 configure_viewer()（同样的头、库、/MT、assets 拷贝）。
+# ---------------------------------------------------------------------------
+add_executable(modelviewer_anim
+    src/anim_main.cpp
+)
+
+configure_viewer(modelviewer_anim)
+
+target_include_directories(modelviewer_anim PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+# ---------------------------------------------------------------------------
+# 9. 第三个目标：modelviewer_pbr —— 全量 PBR 沙盒
+#
+#    把官方 samples/sample_full_pbr.cpp 演示的那套 PBR 完整搬进来（高度图视差、
+#    multi-bounce AO、specular AO / bent normal、清漆、各向异性、布料），并且
+#    **逐层可开关**。四个 exe 之间的关系和 6 里那条一样：各编各的，只共用
+#    third_party 和 assets，改这个不会碰到已经验证过的 modelviewer。
+#
+#    它需要 ImGui（面板）+ 材质（pbrFull.filamat）+ 和 main.cpp 一样那套
+#    include/库，所以走 configure_viewer() + ${UI_SRCS}。
+#    汉字体检不用再来一遍：面板文案在 src/ui.cpp 里，modelviewer 那条
+#    POST_BUILD 已经把它扫过了。
+# ---------------------------------------------------------------------------
+add_executable(modelviewer_pbr
+    src/pbr_main.cpp
+    src/ui.cpp                          # 面板（drawPbrPanel / UiLayer 都在这里）
+
+    ${UI_SRCS}
+)
+
+add_dependencies(modelviewer_pbr modelviewer-materials)
+
+set_source_files_properties(
+    "${FILAGUI_DIR}/ImGuiHelper.cpp"
+    "${FILAGUI_DIR}/ImGuiExtensions.cpp"
+    PROPERTIES COMPILE_OPTIONS "/D_CRT_SECURE_NO_WARNINGS;/wd4244;/wd4267"
+)
+
+configure_viewer(modelviewer_pbr)
+
+target_include_directories(modelviewer_pbr PRIVATE ${UI_INCLUDE_DIRS})
+
+add_custom_command(TARGET modelviewer_pbr POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:modelviewer_pbr>/materials"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MATERIAL_BINS}
+            "$<TARGET_FILE_DIR:modelviewer_pbr>/materials/"
+    COMMENT "复制材质到 modelviewer_pbr 的可执行文件目录")
+
+# ---------------------------------------------------------------------------
+# 10. 第四个目标：modelviewer_jiggle —— 骨骼注入乳摇最小例子
+#
+#     每帧读胸骨的世界加速度（惯性力），驱动两根乳房骨绕自身局部 X / Z 做阻尼
+#     摆动，再把角度写回关节的**局部旋转**、让 gltfio 的 Animator 重算骨骼矩阵
+#     （Animator::updateBoneMatrices 是从 TransformManager 现读关节世界矩阵的，
+#     所以这条注入路径不需要碰 shader / 材质 / gltfio）。
+#     物理和推导都在 src/jiggle_main.cpp 的文件头注释里，面板在 src/ui.cpp 的
+#     drawJigglePanel()。
+#
+#     和前三个一样：各编各的 exe，只共用 third_party 和 assets。
+#     它需要 ImGui（面板）+ materials/uiBlit.filamat，所以走
+#     configure_viewer() + ${UI_SRCS} + modelviewer-materials。
+#     汉字体检不用再来一遍：面板文案在 src/ui.cpp 里，modelviewer 那条
+#     POST_BUILD 已经把它扫过了（新加的面板文案已经补进 kPanelGlyphs）。
+# ---------------------------------------------------------------------------
+add_executable(modelviewer_jiggle
+    src/jiggle_main.cpp
+    src/ui.cpp                          # 面板（drawJigglePanel / UiLayer 都在这里）
+
+    ${UI_SRCS}
+)
+
+add_dependencies(modelviewer_jiggle modelviewer-materials)
+
+configure_viewer(modelviewer_jiggle)
+
+target_include_directories(modelviewer_jiggle PRIVATE ${UI_INCLUDE_DIRS})
+
+add_custom_command(TARGET modelviewer_jiggle POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:modelviewer_jiggle>/materials"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MATERIAL_BINS}
+            "$<TARGET_FILE_DIR:modelviewer_jiggle>/materials/"
+    COMMENT "复制材质到 modelviewer_jiggle 的可执行文件目录")
+
+# ---------------------------------------------------------------------------
+# 11. 第五个目标：modelviewer_notes —— 3D 笔记工具原型
+#
+#     **完全独立**：纯 OpenGL 3.3 Core（自己写 loader / shader / 网格）+ ImGui
+#     的官方 GL3 后端，**不链接任何 Filament 库**，所以不走 configure_viewer()
+#     —— 那个函数会把 Filament 的头目录、二十多个 .lib 和 assets 拷贝一起带进来。
+#
+#     它也不需要 assets\ 和 .filamat：
+#         * 纸上的 3D 视口里是程序生成的环形结（--model 可以换成 .glb / .gltf，
+#           用 third_party 里的 cgltf 解析，只取静态网格 + 底色）；
+#         * 笔迹用自己写的抗锯齿圆点光栅器画进一张和纸一样大的位图，再上传成
+#           纹理贴在纸上（所以笔迹是像素级连续的，不会有接缝）。
+#     所以 exe 旁边不需要附带文件，直接跑就行（笔记数据存当前目录
+#     notes_data.txt，没有就用内置演示内容）。
+#
+#     imgui_impl_opengl3.cpp 只有这一个目标用：另外四个 exe 的 2D 都走
+#     filagui → Filament，不在 GL 这一层画。
+# ---------------------------------------------------------------------------
+set(NOTES_SRCS
+    src/notes/notes_main.cpp            # Win32 + WGL + 主循环 + 截图 / 演示输入
+    src/notes/notes_model.cpp           # 数学 / 文档 / 撤销重做 / 存盘
+    src/notes/notes_ink.cpp             # 墨迹位图 + 抗锯齿光栅 + 纹理上传
+    src/notes/notes_gl.cpp              # GL loader / shader / FBO / 网格
+    src/notes/notes_models.cpp          # 内置环形结 + glb 载入（cgltf）
+    src/notes/notes_ui.cpp              # ImGui 界面（工具栏 + 整页纸）
+)
+
+add_executable(modelviewer_notes
+    ${NOTES_SRCS}
+
+    "${IMGUI_DIR}/imgui.cpp"
+    "${IMGUI_DIR}/imgui_draw.cpp"
+    "${IMGUI_DIR}/imgui_tables.cpp"
+    "${IMGUI_DIR}/imgui_widgets.cpp"
+    "${IMGUI_DIR}/imgui_impl_win32.cpp"
+    "${IMGUI_DIR}/imgui_impl_opengl3.cpp"
+)
+
+set_target_properties(modelviewer_notes PROPERTIES WIN32_EXECUTABLE FALSE)
+set_property(TARGET modelviewer_notes PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+
+target_include_directories(modelviewer_notes PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${IMGUI_DIR}"
+)
+
+target_link_libraries(modelviewer_notes PRIVATE opengl32 gdi32 user32 dwmapi shell32)
+
+if (MSVC)
+    target_compile_options(modelviewer_notes PRIVATE /utf-8 /W3)
+endif()
+
+# ---------------------------------------------------------------------------
+# 12. 展厅：modelviewer_showroom —— 照片级汽车展厅
+#
+#     一个**独立 exe**，和 modelviewer 一样用 Filament + gltfio + ImGui，
+#     但场景是完全不同的：黑棚、镜面地板、天花板灯带（烘进 IBL）、
+#     车身换成自己写的清漆/干涉色材质（materials/carPaint.mat）。
+#
+#     另外带一个命令行小工具 studio-hdr：生成上面那张 equirect 环境图
+#     （Filament 没有区域光，灯带只能进环境贴图，见 tools/studio_hdr.cpp）。
+#
+#     ★ 不加进默认构建的话 CMake 会报"target 未定义"，所以这里直接把
+#       studio-hdr 也挂在 ALL 里 —— 它只依赖 stb，编译不到 1 秒。
+# ---------------------------------------------------------------------------
+add_executable(studio-hdr tools/studio_hdr.cpp)
+target_include_directories(studio-hdr PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/filament-extra-include")
+if (MSVC)
+    target_compile_options(studio-hdr PRIVATE /utf-8 /W3)
+endif()
+
+add_executable(modelviewer_showroom
+    src/showroom_main.cpp
+    src/ui.cpp                          # 面板（drawUi 里的"展厅"一节）
+    ${UI_SRCS}
+)
+
+add_dependencies(modelviewer_showroom modelviewer-materials)
+
+set_source_files_properties(
+    "${FILAGUI_DIR}/ImGuiHelper.cpp"
+    "${FILAGUI_DIR}/ImGuiExtensions.cpp"
+    PROPERTIES COMPILE_OPTIONS "/D_CRT_SECURE_NO_WARNINGS;/wd4244;/wd4267"
+)
+
+configure_viewer(modelviewer_showroom)
+target_include_directories(modelviewer_showroom PRIVATE ${UI_INCLUDE_DIRS})
+
+add_custom_command(TARGET modelviewer_showroom POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:modelviewer_showroom>/materials"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MATERIAL_BINS}
+            "$<TARGET_FILE_DIR:modelviewer_showroom>/materials/"
+    COMMENT "复制材质到 modelviewer_showroom 的可执行文件目录")
+
+# 汉字体检：面板文案在 src/ui.cpp 里，modelviewer 那条 POST_BUILD 已经扫过；
+# 这里再挂一次是为了单独编这个 target 时也能拦住（脚本幂等、很快）。
+add_custom_command(TARGET modelviewer_showroom POST_BUILD
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-ui-glyphs.ps1"
+    COMMENT "面板汉字体检（kPanelGlyphs 覆盖检查）")
+
+# ---------------------------------------------------------------------------
+# 13. 第六个目标：modelviewer_shadowlab —— 阴影实验室
+#
+#     一个**纯净**的阴影贴图研究工具：没有模型加载、没有 IBL，场景就是
+#     "地面 + 球/盒/环面"几个程序化几何体（在 shadowlab_main.cpp 里直接生成
+#     顶点数据），一盏灯在 方向光 / 聚光 / 点光 之间切换。面板把阴影贴图的
+#     全部旋钮摊开：分辨率、constantBias / normalBias / 斜率偏置（治条纹）、
+#     PCF / VSM / PCSS 软阴影算法、稳定投影 —— 每个经典问题（条纹 /
+#     peter-panning / 漏光 / 边缘锯齿）都能当场复现和治好。
+#
+#     和前几个 exe 的分工：面板在 src/ui.cpp 的 drawShadowLabPanel()，
+#     汉字体检不用再来一遍（modelviewer 那条 POST_BUILD 已扫过；新加的文案
+#     已经补进 kPanelGlyphs）。需要 ImGui + materials/shadowlab.filamat，
+#     所以走 configure_viewer() + ${UI_SRCS} + modelviewer-materials。
+# ---------------------------------------------------------------------------
+add_executable(modelviewer_shadowlab
+    src/shadowlab_main.cpp
+    src/ui.cpp                          # 面板（drawShadowLabPanel / UiLayer 都在这里）
+
+    ${UI_SRCS}
+)
+
+add_dependencies(modelviewer_shadowlab modelviewer-materials)
+
+configure_viewer(modelviewer_shadowlab)
+
+target_include_directories(modelviewer_shadowlab PRIVATE ${UI_INCLUDE_DIRS})
+
+add_custom_command(TARGET modelviewer_shadowlab POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:modelviewer_shadowlab>/materials"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MATERIAL_BINS}
+            "$<TARGET_FILE_DIR:modelviewer_shadowlab>/materials/"
+    COMMENT "复制材质到 modelviewer_shadowlab 的可执行文件目录")
+
+add_custom_command(TARGET modelviewer_shadowlab POST_BUILD
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-ui-glyphs.ps1"
+    COMMENT "面板汉字体检（kPanelGlyphs 覆盖检查）")
+
+# ---------------------------------------------------------------------------
+# 14. 第七个目标：modelviewer_terrain —— 西安 3D 地形浏览器
+#
+#     真实卫星影像 + 真实 DEM 高程，离线数据（assets/xian/），运行时不联网。
+#     1 世界单位 = 10 米（138 km 的框缩 10 倍，深度缓冲和 float 精度才够用）。
+#     地形按 240×240 四边形切块，绕开 uint16 索引上限。
+#
+#     数据由 G:\data\xian\XianData.exe 生成（terrarium 高程瓦片 + ESRI 影像瓦片，
+#     无需 GDAL）。没有 ImGui 面板，所以不参与汉字体检。
+# ---------------------------------------------------------------------------
+add_executable(modelviewer_terrain
+    src/terrain_main.cpp
+    src/terrain_hud.cpp                 # 独立 ImGui 层（地名/比例尺/面板）
+
+    ${UI_SRCS}
+)
+
+add_dependencies(modelviewer_terrain modelviewer-materials)
+
+configure_viewer(modelviewer_terrain)
+
+target_include_directories(modelviewer_terrain PRIVATE ${UI_INCLUDE_DIRS})
+
+add_custom_command(TARGET modelviewer_terrain POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:modelviewer_terrain>/materials"
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:modelviewer_terrain>/assets/xian"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MATERIAL_BINS}
+            "$<TARGET_FILE_DIR:modelviewer_terrain>/materials/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/xian/xian_meta.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/xian/xian_height.r16"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/xian/xian_ground.jpg"
+            "$<TARGET_FILE_DIR:modelviewer_terrain>/assets/xian/"
+    COMMENT "复制材质和西安地形数据到 modelviewer_terrain 目录")

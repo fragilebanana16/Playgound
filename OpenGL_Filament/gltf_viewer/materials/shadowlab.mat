@@ -1,0 +1,22 @@
+material {
+    name : shadowlab,
+    shadingModel : lit,
+    blending : opaque,
+
+    // 阴影实验室专用：最朴素的全色 PBR 表面，没有贴图、没有切线之外的任何要求。
+    // 阴影研究要的就是"一块干净的画布"——任何花纹都会让人分不清那是材质还是 acne。
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float,  name : roughness },
+        { type : float,  name : metallic }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = float4(materialParams.baseColor, 1.0);
+        material.roughness = materialParams.roughness;
+        material.metallic  = materialParams.metallic;
+    }
+}

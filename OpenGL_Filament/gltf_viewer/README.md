@@ -180,34 +180,45 @@ cc/
 ├── CMakePresets.json          预设：win-x64 / release / reldbg
 ├── build.bat                  一键编译运行
 ├── src/main.cpp               应用逻辑（窗口 / 相机 / 渲染循环 / 内容重载）
-├── src/ui.h, src/ui.cpp       控制面板（阶段 3）：UiControls + ImGui 侧边栏
+├── src/anim_main.cpp          精简 exe（modelviewer_anim）：只要动画，不要面板 / 地面
+├── src/pbr_main.cpp           完整 PBR 沙盒（modelviewer_pbr）：手写材质 + 分层开关
+├── src/jiggle_main.cpp        骨骼注入乳摇（modelviewer_jiggle）：每帧改写 b_L / b_R 的局部旋转
+├── src/ui.h, src/ui.cpp       控制面板（阶段 3）：UiControls / PbrControls + ImGui 侧边栏
 ├── src/filagui/               Filament 的 ImGui 桥（ImGuiHelper / ImGuiExtensions / ImGuiMath），从源码树拷来
 ├── materials/litTriangle.mat  三角形材质源文件，构建时用 matc 编成 .filamat
 ├── materials/groundGrid.mat   地面网格材质源文件（阶段 2-b），同样走 matc
 ├── materials/uiBlit.mat       控制面板用的 UI 材质（阶段 3），同样走 matc
+├── materials/pbrFull.mat      完整 PBR 材质（走 pbr_main.cpp），同样走 matc
 ├── tools/vendor-deps.ps1      重建 third_party/（从本地下载重拷依赖）
+├── tools/make-ibl.ps1         用包里的 cmgen 重生成 assets/ibl/<名字>/（见第 5-b 节）
 ├── tools/check-ui-glyphs.ps1  面板汉字体检 + kPanelGlyphs 生成器（构建时自动跑）
 ├── third_party/               自带依赖，自包含（来源见其 README.md）
 │   ├── filament-v1.77.3-windows/  官方预编译包（只留 include + 25 个 .lib + matc / cmgen）
-│   ├── filament-extra-include/    官方包没带的补充头（cgltf / filabridge / utils）
+│   ├── filament-extra-include/    官方包没带的补充头（cgltf / filabridge / utils / stb）
 │   └── imgui/                     ImGui 1.92.5 核心 + imgui_impl_win32（当源码编，不链接 .lib）
 └── assets/
-    ├── ibl/lightroom_14b/     ← 环境光，决定"像不像 PBR"
+    ├── ibl/lightroom_14b/     ← 环境光，决定"像不像 PBR"（512，见第 5-b 节）
     │   ├── lightroom_14b_ibl.ktx     反射 / 辐照度
     │   ├── lightroom_14b_skybox.ktx  天空盒
     │   └── sh.txt                    球谐系数（本版本没用上，用 ktx 内嵌的）
-    └── models/DamagedHelmet.glb   ← 默认加载的模型
+    ├── textures/helmet/         从 DamagedHelmet.glb 挖出来的 5 张贴图 + 1 张现算的高度图
+    ├── models/DamagedHelmet.glb    ← 主 exe 默认加载的模型
+    └── models/Boob.glb            蒙皮模型（modelviewer_jiggle 默认加载；第三方教程资产，见第 5-c 节）
 ```
 
 构建产物布局（`assets/` 和 `materials/*.filamat` 会被自动拷到 exe 旁边）：
 
 ```
 build/Release/
-├── modelviewer.exe
+├── modelviewer.exe              主 exe
+├── modelviewer_anim.exe         动画专用（无 ImGui）
+├── modelviewer_pbr.exe          完整 PBR 沙盒
+├── modelviewer_jiggle.exe       骨骼注入乳摇
 ├── assets/ibl/lightroom_14b/*.ktx
 └── materials/litTriangle.filamat
     materials/groundGrid.filamat
     materials/uiBlit.filamat
+    materials/pbrFull.filamat
 ```
 
 `main.cpp` 里的 `ensureAssetRoot()` 会优先用当前工作目录，找不到材质就切到 exe 所在目录，
@@ -510,6 +521,11 @@ clamp 到 ±89.94°，相机几乎正上/正下，`eye.y` 的符号不可能看�
 | 不给输入 | 全程停在 home，姿势一次都不变 | 基线干净，上面两行只来自拖拽 |
 
 `|eye.y|` 正好等于 home 半径，说明是纯轨道旋转，没有顺带把距离也改了。
+
+> **`modelviewer_jiggle` 故意是反的（后改的）。** 那个 exe 竖直方向用官方默认
+> `orbitSpeed(0.01f, +0.01f)`，也就是上表**左列**：往下拽 → 相机降低 → 画面往上走。
+> 另外它还支持**中键拖动平移**（和右键同一条 `grabBegin(strafe=true)` 路径）。
+> 其余三个 exe 仍是上表右列（"抓住物体拖"）—— 两边不一致是选择，不是漏改。
 
 ### 画质开关（阶段 1-e）
 
@@ -963,6 +979,356 @@ Filament 里 PBR 效果 = **材质 + 光照**。官方 `samples/hellotriangle.cp
 
 ---
 
+## 5-b. `modelviewer_pbr`：完整 PBR 沙盒
+
+主 exe 用的是 gltfio 的 **ubershader**（"能跑就行"的那套）。想看清"哪一层贴图/
+哪个材质项把画面拉黑了"不够用，所以另起一个 exe：材质**全部手写**，每一路贴图
+都能单独开关。两个 exe 共用 `src/ui.cpp` 和同一套渲染设施，互不影响。
+
+### 场景
+
+| 物体 | 说明 |
+|---|---|
+| 球阵 | 4x4 共 16 个球，行 = 金属度 0 -> 1，列 = 粗糙度 0.05 -> 0.95；**所有贴图关掉**，只吃材质常数 |
+| 头盔 | `assets/models/DamagedHelmet.glb` 抽出来的贴图，按完整 PBR 走 |
+| 地面 | 接太阳影子的网格地板（和主 exe 同一份实现），只为了让阴影可见 |
+
+球阵用来读参数（同屏对比 16 组金属度/粗糙度），头盔用来读贴图。
+`--no-chart` / `--no-helmet` / `--no-ground` 任选，相机包围盒按"当前可见内容"
+重算，所以关掉一个物体会自动重新取景。
+
+### 贴图从哪来
+
+`DamagedHelmet.glb` 里挖出来的五张（都是 2048²，`assets/textures/helmet/`）：
+
+| 文件 | glTF 里的角色 | 进材质的哪一路 |
+|---|---|---|
+| `helmet_color.jpg` | baseColor | `baseColorMap` |
+| `helmet_mr.jpg` | metallicRoughness | G 通道 -> `roughnessMap`，B 通道 -> `metallicMap` |
+| `helmet_normal.jpg` | normal | `normalMap` |
+| `helmet_ao.jpg` | occlusion | `aoMap` |
+| `helmet_emissive.jpg` | emissive | `emissiveMap` |
+
+**另外一张 `helmet_height.png` 是假的**：这个模型**没有**高度图，那张是从
+baseColor 的亮度现算出来的（`tools/` 里那次生成）。所以视差起伏的走向是"跟着
+花纹的明暗"，不是真实几何。当演示用够了，别当资产用。
+
+### 视差（POM）
+
+抄官方 `sample_full_pbr.cpp:203-239` 的 parallax occlusion mapping。默认
+`heightScale = 0.012`：这是**实拍比出来的**，量过的三档：
+
+| heightScale | 观感 |
+|---|---|
+| 0.035 | 边缘被拉出撕裂感、拉丝，像画糊了 |
+| 0.020 | 勉强能看，近看仍有拖影 |
+| 0.012 | 干净，只有贴脸看才有起伏 |
+| <= 0.012 | 更干净，但基本看不出视差 |
+
+面板上滑块放到 0.12，想演示"视差过头的反面教材"随时能拉出来。
+
+### AO：默认 GTAO + 半径按内容自适应
+
+- 两种屏幕空间遮蔽都接了：`SAO`（老实现、出厂默认）和 `GTAO`（新实现）。
+  **默认 GTAO**：同样半径下噪点更少，大平面上不会出现雾状斑块，而且这里更快
+  （1280x720 实测 8.2-8.5 ms/帧 vs SAO 10.6-13.2 ms/帧）。
+  `bentNormals` 保持开着（AO 的方向性更好看），GTAO 下 `bias` 没有效果，
+  `lowPassFilter` 按官方建议给 `HIGH`。
+- **半径**：Filament 出厂 `radius = 0.3`（米），那是给"一米见方的场景"准备的。
+  换成 182 个单位的模型，0.3 就等于没有遮蔽（Echidna 的皮肤就是这么糊掉的）。
+  现在两边都改成**包围盒对角线 x 0.006**，`bias = radius x 0.05`，
+  `bilateralThreshold = radius / 2`。主 exe 的 `applyAoOptions()`
+  （`src/main.cpp`）和 PBR exe 共用这套算法，面板上能看到"实际生效"的数值。
+
+### IBL 提到 512
+
+镜面反射太糊的第一个原因是 cubemap 分辨率。`asset/ibl/lightroom_14b/` 从 256
+重生成成 512（`cmgen --format=ktx --size=512`），金属球那一行才看得出窗户的形状。
+代价是资产大了（ibl 8.4 MB + skybox 6.3 MB），加载从 1.34 s 变成 1.60 s（1 帧计时）。
+
+> `cmgen` 的输出文件名跟的是 **`--deploy` 目录名**，不是输入 HDR 的名字：
+> `--deploy=assets\ibl` 会生成 `assets\ibl\ibl_ibl.ktx`。要得到
+> `lightroom_14b_ibl.ktx`，`--deploy` 必须指到 `assets\ibl\lightroom_14b`。
+> 重生成用 `tools\make-ibl.ps1 -Hdr <某个 .hdr>`（HDR 本身不在库里，脚本最后会读
+> KTX 头把分辨率打出来核对）。
+
+### 手搓几何的法线
+
+球是手工拼的顶点，切线不能用 `packTangentFrame` 硬塞：得用
+`geometry::SurfaceOrientation`（Filament 自己的 Lengyel 实现，链 `geometry.lib`），
+它和 gltfio / mikktspace 是**同一个约定**，所以从 glTF 挖出来的法线图不用翻绿通道。
+实测两边的法线朝向一致。
+
+### 附加材料层
+
+面板里可以单独开：`clearCoat`（清漆）、各向异性、布料 `sheen`，
+以及"贴图全关时生效的材质常数"（baseColor / 金属度 / 粗糙度 / 反射率）。
+一个 `pbrFull.filamat` 生成**两个** `Material` 对象（球阵一个、头盔一个），
+免得撞上单材质的实例数上限。
+
+### 命令行
+
+```
+--no-ssao          关掉屏幕空间遮蔽
+--no-bent          关掉 bent normals（只看遮蔽本身）
+--gtao             强制走 GTAO（默认就是）
+--pom <scale>      覆盖 heightScale（0 等于关视差）
+--no-pom           同上，直接关
+--no-maps          所有贴图一起关（看材质常数）
+--coated / --aniso 开清漆 / 各向异性
+--no-chart / --no-helmet / --no-ground
+--ibl <前缀>       换 IBL（同主 exe）
+--shot <文件> --frames <n> --ui / --no-ui
+```
+
+### 面板为什么写进 `src/ui.cpp`
+
+`tools/check-ui-glyphs.ps1` 只扫 `src/ui.cpp` 里的字符串，用来自动生成
+`kPanelGlyphs`（ImGui 字体图集只烘这些字）。面板放到别的 .cpp 里，缺字检查就瞎了。
+所以 PBR 面板和主面板在同一个文件里。
+
+---
+
+## 5-c. `modelviewer_jiggle`：骨骼注入乳摇
+
+第四个 exe，**新文件 + 新目标**（`src/jiggle_main.cpp` → `modelviewer_jiggle`），
+`src/main.cpp` 一个字没动 —— 三个已验收的 exe 不受任何影响。面板照旧写在
+`src/ui.cpp`（`drawJigglePanel`），因为缺字检查只扫那一个文件（见第 5-b 节末）。
+
+默认加载 `assets/models/Boob.glb`：一个带蒙皮的教程模型（skin `Armature`，4 个关节
+`Bone` / `b_L` / `b_R` / `Bone.001`，5650 顶点，**自身没有动画**）。
+
+> ⚠ **资产来路**：`Boob.glb` 是第三方教程模型（作者 CleverMonkey，随包的
+> `Licence_term_of_use.txt` 写的是**仅限个人使用**：不得转售 / 再分发，署名作者）。
+> 放这儿只为演示，别当成自己做的资产用。工程里其它素材（DamagedHelmet、lightroom IBL）
+> 是 Filament 官方示例资产，各按各的许可证算。
+
+### 为什么能"注入"
+
+gltfio 算蒙皮时**不读**它自己缓存的关节姿态，而是现从 `TransformManager` 里取关节的
+世界矩阵（`libs/gltfio/src/Animator.cpp:614-643`）：
+
+```cpp
+boneMatrices[i] = inverse(getWorldTransformAccurate(网格节点))
+                * getWorldTransformAccurate(关节) * 逆绑定矩阵
+```
+
+所以在 `updateBoneMatrices()` 之前改掉关节的**局部**变换，蒙皮结果就会跟着变 ——
+不用碰 shader、不用碰材质、不改 gltfio。每帧就三句话：
+
+```cpp
+animator->applyAnimation(...)      // 有动画时先把基姿态写进去
+改 b_L / b_R 的局部旋转             // 乳摇（本 exe 的全部内容）
+animator->updateBoneMatrices()     // 重算骨骼矩阵 -> 蒙皮
+```
+
+**坑：自己写进去的会被自己读回来。** 每帧往同一根骨的局部变换上叠旋转，下一帧读回来的
+就是"上一帧写进去的那份"，再叠就指数发散。办法是把自己**上次写进去的整份矩阵**存下来
+（`lastWritten`），下一帧读回来**逐位比较**：
+
+| 读回来的值 | 含义 | 做法 |
+|---|---|---|
+| 和 `lastWritten` 逐位相同 | 这一帧没有别人（动画）写过它 | 用缓存的 `base` 当基姿态（不反复求逆，不累积浮点漂移） |
+| 不一样 | 动画刚写过 | 把当前值当成新的 `base` |
+
+于是"有动画"和"没动画"两条路都对：没动画时零漂移，有动画时自动跟上。
+
+### 摆锤模型（全部物理）
+
+把乳房骨当成绕根部转动的摆，质心在离根 `r` 处（`r` = 面板上的"有效力臂"）。
+驱动它的**有效加速度**：
+
+```
+a_eff = 重力 - 胸骨加速度 + 用户脉冲
+```
+
+中间那项就是"模型在动"的惯性力（上下抛动 / 走路都在这里体现）。把 `a_eff` 转到骨头
+自己的坐标系得 `a_local`，角加速度（推导：`tau = r_com × F`，`r_com = (0, r, 0)`）：
+
+```
+alpha_x = -w0^2*theta_x - 2*zeta*w0*omega_x + a_local.z / r
+alpha_z = -w0^2*theta_z - 2*zeta*w0*omega_z - a_local.x / r
+```
+
+前两项是弹簧回位 + 阻尼，后一项是驱动力。半隐式欧拉，每帧固定 4 个子步（`--substeps`）；
+`w0 = 2*pi*f`（`f` = 固有频率），`zeta` = 阻尼比（1 = 临界阻尼，不振荡）。
+摆角超过限位（默认 ±22°）就夹回去、并把朝外的速度乘 -0.2（不这么干会贴着限位发抖）。
+
+**驱动坐标系**用的是"胸骨当前世界旋转 × 骨头绑定姿态的局部旋转"，而不是骨头**当前**的
+旋转 —— 后者会形成"自己驱动自己"的反馈。身体转动（动画 / 鼠标拖动）照样跟得上。
+
+三个驱动源：
+
+| 驱动 | 做法 | 说明 |
+|---|---|---|
+| 自动上下抛动 | 平移 gltfio 内部那个**根节点**（`Armature` 的父节点），相机不动 | `--throw` 打开；和乳摇开关**互相独立**（关掉乳摇它照样抛） |
+| 键盘脉冲 | 空格 / 面板按钮给一次冲击，70 ms 指数衰减 | 手动"踹一脚" |
+| 视角（甩鼠标） | 相机当参考系，见下一节 | `--cam-drive`（默认 0.02）；**凭空加的手感，不是物理** |
+
+> **脉冲方向必须垂直于骨头。** 沿骨头轴（局部 +Y）的加速度一点都不产生扭矩
+> （`tau = r_com × F`，`F` 平行 `r_com` 时叉乘为零）。这具骨架的乳房骨几乎是**横着**
+> 长的，世界 X 方向的推力大半落在骨头轴上 —— 第一版就是这么写的，实测"踹一脚"峰值
+> 只有 **1.1°**。现在每次脉冲先按骨头自己的轴投影、去掉沿轴分量再归一化，力量就和
+> 骨头朝向无关了：同一组参数（`--impulse 2.5`）峰值变成 **8.0°**。
+
+### 视角驱动：把相机也当成参考系（★ 不是物理）
+
+前面那套全是"**模型自己在动**"推出来的。拖视角时模型一动不动 —— 按物理就不该晃。
+但看画面的人会本能地觉得"画面在甩，那东西该晃"，所以这里额外把**相机也当成一个参考系**，
+算出相机参考系在胸骨那个位置的加速度：
+
+```
+a_cam = 眼位置加速度 + 角加速度 × rho + 角速度 × (角速度 × rho)
+        rho = 胸骨世界位置 - 眼位置（模型相对相机不动，所以没有科氏项）
+```
+
+再按灵敏度减进同一个驱动里，于是三种来源共用一句话：
+
+| 场景 | 结果 |
+|---|---|
+| 抛动模型（相机不动） | 只剩胸骨那一项 —— 纯物理 |
+| 甩视角（胸骨不动） | 只剩相机那一项 —— **凭空加的手感** |
+
+**第一版直接把它当驱动力用，手感是错的。** `a_cam` 里有一大半是**状态量**，不是**变化量**：
+匀速拖视角时离心项 `w × (w × rho)` 正比于"当时的角速度平方"，你只要一直在拖，它就
+**一直挂着** —— 于是"慢慢匀着拖"也会拿到一份恒定偏置力，表现出来就是"慢慢晃它也一直晃、
+松手才回去"。这跟"晃得越剧烈才晃"是两回事。
+
+改成两层：
+
+| 层 | 做法 | 效果 |
+|---|---|---|
+| 高通（`kCamHighPassTau` = 0.15 s，写死在代码里） | 减掉 `a_cam` 的缓慢分量，只留"突变" | 匀速拖动 -> 趋近 0；猛甩一下 -> 一个脉冲，然后自己衰减 |
+| 死区（`--cam-thresh`，默认 0.5） | 幅值比它小的当"没动"，一点晃动都不给 | "要多猛才算猛"就是这个数 |
+
+拿 `--cam-shake`（程序自己绕目标晃视角，`smoothstep` 渐入）量过 ——
+**同样的运动量（15°），只改快慢**，差了 140 倍：
+
+| 晃法 | 峰值摆角 | 平均摆角 |
+|---|---|---|
+| 15° @ 0.25 Hz（≈24°/s，慢悠悠拖） | **0.13°** | 0.03° |
+| 15° @ 2.0 Hz（≈188°/s，猛地一甩） | **18.29°** | 8.34° |
+
+快的那组逐帧角度是 `11.1 → 0.9 → 14.2`：**是"踹一脚然后自己摆"，不是"一直挂着偏一点"**。
+
+> **坑 1：`--cam-shake` 的时间只在"确实出帧了"之后推进一帧。** 隐藏窗口会跳帧，而相机块
+> 每个循环都跑、物理只跑出帧的那些帧 —— 要是让相机在这些空转帧里也往前走，两次"物理采样"
+> 之间相机会走好几步，可导数的 `dt` 却只有一步，驱动被凭空放大（实测虚增约 2 倍，直接把
+> 灵敏度标定错了）。
+>
+> **坑 2：前两帧只填状态、不做二阶差分。** 速度初值是 0，第 2 帧算出来的
+> `eyeAcc = camVel/dt` 是个假巨值（起步尖峰，实测比稳态高一个量级）。
+
+> **★ 这不是物理。** 相机一动，模型本身一点力都不受 —— 这一节整个是"看画面的人觉得该晃"
+> 的表演。能讲道理的只有"手端相机时看到的相对加速度"这半句；灵敏度、死区、高通时间常数
+> 全是手感旋钮。
+
+### 哪些是"凑"的（别当真）
+
+- 这是**两根骨 + 两个自由度的阻尼摆**，不是软组织 / 有限元 / 弹簧质点：**没有体积保持、
+  没有和躯干碰撞**，"不穿模"完全靠 ±22° 限位。
+- `r`（有效力臂）**不是从网格量出来的**：质心位置是按"离根 0.05 个模型单位"**假设**的。
+  它实际只是个"晃多猛"的旋钮（越小越猛）。真要从网格积分质心并不难，这里没做。
+- `gain` / `skew` / `impulse` 都是纯手感参数，没有量纲上的对应物。
+- 重力默认 **0**（不额外加）：开着重力时静止姿态就偏一点，演示反而不干净。
+- **视角驱动那一整块和物理无关**：模型一根毛都没受力。它只是算"相机参考系在胸骨处的
+  加速度"，再按灵敏度灌进驱动里 —— 为的是手感，不是为了对。
+- `Boob.glb` 用 ubershader 直接吃它自带的材质，**没有**为它做过任何材质工作。
+
+### 面板
+
+`F1` 收放，`J` 开关乳摇，**空格**踹一脚，`R` 复位视角，另有"复位摆动"按钮。
+
+鼠标：左键拖动 = 旋转，**右键 / 中键拖动 = 平移**，滚轮 = 推拉。竖直方向是
+"相机跟手"（往下拽 → 相机往下走 → 画面往上走），**和主 exe 相反** —— 见第 5 节
+"鼠标手感为什么翻过来"末尾那段。面板开着时鼠标在面板上不旋转 / 不平移。
+面板底部实时显示左 / 右摆角（度）、角速度、胸骨加速度、**相机加速度**、抛动位移，
+以及实际选中的三根骨头名。
+乳摇关掉时弹簧那一节是灰的，但**抛动照跑** —— 于是"开 / 关"天然是一组同帧对照：
+模型一样在上下抛，一个晃、一个不晃。
+
+"视角驱动"一节：灵敏度（`--cam-drive`）、晃动死区（`--cam-thresh`），外加"演示：晃视角"
+（等价于 `--cam-shake`，带幅度 / 频率）。调死区的时候盯着信息里的**相机加速度**实时值最
+直观 —— 死区拿来比的就是那个数（自己拖一下，看它平时落在哪、猛甩一下到哪）。
+
+"画质"一节：MSAA（4x / 8x）和太阳阴影开关（`--msaa` / `--no-shadow`）。**默认值就是出厂值**，
+"没动过就一次都不 apply"—— 所以截图基线一位不变；动了当帧生效（面板排在 `beginFrame` 之前）。
+这台机器上它俩能挤出来的帧率比想象中少，实测见第 9 节。
+
+### 命令行
+
+```
+modelviewer_jiggle.exe [<model.glb>] [--bone-l b_L --bone-r b_R --chest Bone]
+                       [--freq F --damping Z --gain G --arm R --limit DEG]
+                       [--gravity G --substeps N] [--no-jiggle]
+                       [--throw --throw-amp A --throw-freq HZ] [--impulse I]
+                       [--impulse-frame N | --impulse-period K] [--skew S]
+                       [--cam-drive G --cam-thresh T]
+                       [--cam-shake DEG --cam-shake-hz HZ | --no-cam-shake]
+                       [--msaa N --no-shadow]
+                       [--log-angles K] [--dt <秒> --speed S]
+                       [--shot out.bmp --shot-frame N] [--frames N]
+                       [--size WxH] [--show | --hidden] [--ui | --no-ui]
+```
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--bone-l` / `--bone-r` / `--chest` | `b_L` / `b_R` / `Bone` | 按名字找关节（要靠 `NameComponentManager`，见第 6 节）；找不到就整个跳过乳摇，不崩 |
+| `--freq F` | 2.2 | 固有频率（Hz）：越大回弹越快、越"紧" |
+| `--damping Z` | 0.12 | 阻尼比 |
+| `--gain G` | 1.0 | 驱动力增益 |
+| `--arm R` | 0.05 | 有效力臂 |
+| `--limit DEG` | 22 | 摆动限位（度） |
+| `--gravity G` | 0 | 额外重力 |
+| `--substeps N` | 4 | 每帧固定子步数（1..16） |
+| `--no-jiggle` / `--jiggle` | 开 | 关掉乳摇（**抛动不受影响**） |
+| `--throw` / `--no-throw` | 关 | 自动上下抛动整个模型 |
+| `--throw-amp A` / `--throw-freq HZ` | 0.03 / 1.0 | 抛动幅度 / 频率 |
+| `--impulse I` | 2.5 | 脉冲强度（模型单位/秒²） |
+| `--impulse-frame N` | — | 第 N 帧自动踹一脚（回归用） |
+| `--impulse-period K` | 0 | 每 K 帧踹一脚（0 = 关） |
+| `--skew S` | 0 | 左右错开：两根骨增益分别乘 `(1-s)` / `(1+s)` |
+| `--cam-drive G` | 0.02 | 视角驱动灵敏度（0 = 关）。见上面"视角驱动"那一节 |
+| `--cam-thresh T` | 0.5 | 视角晃动死区：相机加速度小于它当"没动" |
+| `--cam-shake DEG` / `--cam-shake-hz HZ` | 关 / 6.0 / 1.2 | 程序自己绕目标晃视角（演示 + 回归用，不用鼠标也能看效果） |
+| `--no-cam-shake` | — | 关掉自动晃视角 |
+| `--msaa N` | 4 | MSAA 采样数（0 / 1 = 关，>= 8 = 8x）。默认 4，和出厂一致 |
+| `--no-shadow` / `--shadow` | 开 | 太阳阴影（PCF）开关 |
+| `--log-angles K` | 0 | 每 K 帧把摆动状态打到控制台（无头验证用；含相机加速度） |
+| `--dt <秒>` | 给了 `--shot` 就是 1/60 | 定步长：第 N 帧的物理时间**永远**是 N×dt，和墙上时间无关 |
+| `--speed S` | 1.0 | 有动画时的倍速 |
+| `--shot` / `--shot-frame` / `--frames` | — | 和主 exe 同一套（默认隐藏窗口、默认不画面板） |
+
+### 可复现性（截图回归）
+
+`--shot` 默认走定步长，而且**仿真只在"确实出帧了"之后推进**。这不是洁癖：隐藏窗口时
+`Renderer::beginFrame()` 会时不时返回 false（那一帧什么都没画出来），第一版把物理放在它
+前面，那些空转的帧也会推进弹簧 —— 于是"第 N 帧的角度"里混进了"这一轮空转了几次"，
+同一份命令两次跑出来的图会飘。现在一次仿真恰好等于一张画面。
+
+验收跑的几个对照（同一份命令、同一帧；没特别标注的都是 1280x720）：
+
+| 对照 | 结果 |
+|---|---|
+| 同参数跑两遍（有抛动 + 脉冲，60 帧） | SHA256 逐位相同（1280x720：`0EFCBE73F51EC200`）→ 确定 |
+| 静态绑定姿态（`--no-jiggle`，第 1 帧） | `9956C865C767F096`（最干净的"加载器 / 渲染器没坏"基线） |
+| 第 30 / 45 / 120 帧 | 三个哈希互不相同 → 画面确实在动 |
+| `--gain 1` vs `--gain 0`（900x700，同帧、同抛动） | 差异像素 16514 / 129600，而且差异**只落在两个乳房上**（其余部位逐位相同）→ 变的是骨骼注入本身 |
+| `--log-angles 2`（只有脉冲，无抛动） | 摆角 0 → 第 14 帧峰值 **-8.0°**（`jiggle_kick14.bmp`）→ 振荡衰减，周期 ≈ 0.47 s（`--freq 2.2` 对得上） |
+| `--throw --throw-freq 1.0`（抛动 0.03） | 胸骨加速度峰值 1.15（≈ `A×w²` = 0.03×(2π)² = 1.18，对得上），摆角 ±15.5°（不碰 22° 限位） |
+| 视角驱动跑两遍（`--cam-shake 15 --cam-shake-hz 2.0 --shot-frame 40`） | `5AEC28A7A79C510D`，两次逐位相同 → 相机那一套也是确定的（`--shot` 自带定步长） |
+| 加完视角驱动之后，上面两条老基线 | `0EFCBE73F51EC200` / `9956C865C767F096` **逐位相同** —— 相机静止时 `a_cam` 每一项都正好是 0（角速度对 `dR = I` 返回 0、眼睛位移差分为 0），灵敏度再一乘就整个消失，所以不甩视角的路径**一位都没变** |
+
+跑法（不弹窗、绝对路径输出 —— 程序会 `chdir` 到 exe 所在目录，相对路径存到别处去了）：
+
+```powershell
+cd build\Release
+.\modelviewer_jiggle.exe assets\models\Boob.glb --size 1280x720 --hidden `
+    --throw --impulse-frame 5 --shot $env:TEMP\jiggle\a.bmp --shot-frame 60
+```
+
+---
+
 ## 6. Filament 的几个坑（踩过的）
 
 ### 法线不是独立顶点属性
@@ -1341,6 +1707,52 @@ apply，所以默认路径一帧都不多花、`--shot` 四个基线**逐位不�
 > 或者反过来凭空冒出来。要拿到干净的数字，得**先关掉 vsync**（或者换一台帧率稳定的
 > 机器）再交替采样。
 
+### 跳帧等待混进"每帧耗时"（`modelviewer_jiggle` 顺手修的）
+
+`--frames N --hidden` 报出来的"平均 ms/帧"其实**混了两样东西**：真出帧的那些帧，和
+`Renderer::beginFrame()` 返回 false 的那些**空转等待**。隐藏窗口下后者能占一多半，于是
+"每帧耗时"随"这一轮空转了几次"横跳。以前那条空转路径写的是 `Sleep(1)`，而 Windows
+默认时钟粒度约 15.6 ms —— 一个 `Sleep(1)` 睡满整个节拍，"平均 ms/帧"就被这些睡眠灌成
+好几倍：同一份命令实测在 **4.8 ms 和 16.3 ms 之间反复横跳**，和渲染毫无关系。
+
+现在：空转换成 `MsgWaitForMultipleObjectsEx(0, nullptr, 1, QS_ALLINPUT, 0)`（照样让出
+CPU，但不再故意睡一整拍），并且把统计拆开报：
+
+```
+[frames] 300 帧，跳帧 237，平均 13.1 ms/帧（出帧 1.0 ms/帧，跳帧等待 15.3 ms/次）
+```
+
+拆开就清楚了：**一帧的 CPU 侧只有约 1 ms**（提交完就返回，GPU 是异步的，没人等它），
+剩下全是"等上一帧腾出空闲缓冲"。分分辨率实测（jiggle + 抛动，300 帧，隐藏窗口）：
+
+| 分辨率 | 有效 ms/帧 | 出帧 CPU 侧 |
+|---|---|---|
+| 640x360 | 8.0 | 0.7 ms |
+| 1280x720 | 10.2 | 1.1 ms |
+| 1920x1080 | 15.0 | 0.8 ms |
+
+像素数涨 9 倍、帧时间只涨不到 2 倍 —— 说明这台机器上大头**不是随分辨率走的着色成本**，
+而是每帧固定的开销（present / 驱动节流，照旧可能被 vsync 钉住），所以"把窗口调小"
+只能小幅回血。另外 A/B 过 `--throw` vs `--throw --no-jiggle`（各 3 次，同上分辨率）：
+**11.7 vs 12.9 ms** —— 乳摇物理**量不出来**（反着跳，纯噪声），和"每帧几十条浮点运算"对得上。
+
+### 画质开关能挤多少（jiggle exe 的 `--msaa` / `--no-shadow`）
+
+同一批连续跑（300 帧、jiggle + 抛动、每格 3 次取中位数）。注意这台机器上**整批会落在
+两个档里**（约 10 ms 或约 15.6 ms，见本节开头），所以只看同一批内的相对差：
+
+| 配置 | 1280x720 | 1920x1080 |
+|---|---|---|
+| 默认（4x MSAA + PCF 阴影） | 15.6 ms（64 FPS） | 15.9 ms（63 FPS） |
+| `--msaa 0` | 14.2 ms | — |
+| `--no-shadow` | 14.4 ms | — |
+| 两个都关 | **13.5 ms（74 FPS）** | 15.9 ms |
+
+**1920x1080 那一列一点都不动**（都趴在 16 ms ≈ 60 Hz 的台阶上）—— 那个分辨率下是被
+每帧固定的 present / vsync 开销压着的，跟着色无关。只有 1280x720 才看得出着色的份量：
+两个关掉快约 2 ms（+13%）。也就是说：**"把窗口调小" + 这两个开关，加起来也就一两成**；
+真要再高，得先弄清楚是不是被 vsync / 驱动卡住（本节开头那个 10.5 vs 16.7 的老问题）。
+
 ### 取舍
 
 | 点 | 做法 | 原因 |
@@ -1348,7 +1760,7 @@ apply，所以默认路径一帧都不多花、`--shot` 四个基线**逐位不�
 | Material provider | `createUbershaderProvider` | 免运行时编译 shader，秒开 |
 | 后端 | `Engine::Backend::OPENGL` | Windows 上启动比 Vulkan 快，驱动兼容性好 |
 | 后处理 | 开 `setPostProcessingEnabled(true)`，保住 tone mapping（PBR 必需） | 关掉连 ColorGrading 一起失效 |
-| 画质（阶段 1-e） | 4x MSAA / SSAO(`upsampling=HIGH`) / Bloom / PCF 阴影**全按官方出厂值开** | 观感优先；这台机器上量不出代价（帧率被 vsync / CPU 侧压着，见上） |
+| 画质（阶段 1-e） | 4x MSAA / SSAO(`upsampling=HIGH`) / Bloom / PCF 阴影**全按官方出厂值开** | 观感优先；这台机器上量不出代价（帧率被 vsync / CPU 侧压着，见上）。`modelviewer_jiggle` 另外给了 MSAA / 阴影两个开关，默认值与出厂一致 |
 | 控制面板（阶段 3） | 一个固定侧边栏 + `dirty` 才 apply；`--shot` 默认不画 | +0.18 ms，且默认路径逐位不变 |
 | 相机手感（阶段 1-e） | `orbitSpeed(0.01f, -0.01f)` | 竖直方向对齐 Blender / `OrbitControls` 的"物体跟手" |
 | 相机阻尼（阶段 1-e） | 每帧只平滑**轨道参数**（方位角 / 仰角 / 距离），原点用**真 pivot 的影子副本**，不写回 Manipulator | 官方 ORBIT 没有阻尼；插世界坐标的两个点会走"弦"、一甩就穿模，插参数才是转台；而原点若写死成模型中心，右键平移后照样穿模 —— 既不加新库、不污染相机状态，也不破坏 `--shot` 的确定性 |
@@ -1455,11 +1867,13 @@ apply，所以默认路径一帧都不多花、`--shot` 四个基线**逐位不�
   `$a[0]` 会变成 `Object[]`，报 `[System.Object[]] 不包含名为 op_Subtraction 的方法`。
   改成**传标量**就没事了：`function Dist($ax,$ay,$az,$bx,$by,$bz) { ... }`。
   （上面 `New-LParam` 那个坑是同源的：想省事写个短函数名，结果撞上 PS 自己的规矩。）
-- **`--shot` 的基线要按材质分开记**：模型是 `6DCA8E7A...`，三角形 `default` / `metal` /
-  `rough` 则是**三个不同的** md5（本机分别是 `4E179041...` / `4B98E32B...` / `56A6C93D...`）。
+- **`--shot` 的基线要按材质分开记**：模型是 `8D6922F0...`，三角形 `default` / `metal` /
+  `rough` 则是**三个不同的** md5（本机分别是 `1C900E2D...` / `601AA070...` / `C93F5F34...`）。
   换材质测就等于换了基线 —— 只记一句"三角形的 md5 是多少"迟早会自己吓自己一跳。
-  （这四个是**加地面网格之后**的数字；之前那组 `AD89128C...` / `ECE937F2...` /
-  `62FF8F08...` / `90E4CA7C...` 已经作废，只在跟"地面进来之前"的历史数据对比时有用。）
+  （这四个是**IBL 提到 512 + SSAO 半径自适应之后**的数字；更早两组
+  `6DCA8E7A...` / `4E179041...` / `4B98E32B...` / `56A6C93D...`（加地面网格）
+  和 `AD89128C...` / `ECE937F2...` / `62FF8F08...` / `90E4CA7C...`（地面之前）已作废，
+  只在翻历史数据时有用。一次改动同时动了 IBL 和 AO，四个数会**一起**变，属正常。）
 - **PowerShell 里 `$pid` 是只读的自动变量**（当前进程号）。写"按 PID 找窗口"的测试脚本时
   `$pid = ...` 直接报错；更阴的是它**看着像个普通变量名**，很容易写成
   `GetWindowThreadProcessId($h, [ref]$pid)` 然后一路拿到自己的 PID。换成 `$targetPid`。
@@ -1491,6 +1905,16 @@ apply，所以默认路径一帧都不多花、`--shot` 四个基线**逐位不�
 - **`ImGuiHelper` 会"接管"你交给它的那个 View**（设正交相机、换 scene、
   `blendMode = TRANSLUCENT`），所以它必须有自己的 `uiView`；渲染顺序也是死的：
   先场景、再 UI，而且 UI 那一次**不能清屏**。
+- **`uiLayer.render()` 一定要在 `renderer->beginFrame()` 之前调**。ImGui 1.92 的字体
+  图集是**懒烘**的：第一帧画面板时会新建 Atlas 贴图并 `setImage`，而 Filament 的贴图上传
+  是在 `beginFrame` 提交的。要是把它放进 `beginFrame` 里（比如顺手写在
+  `renderer->render(view)` 后面），上传就晚一帧 —— **现象很有迷惑性**：
+  ASCII 一切正常，**汉字全变成灰色小方块**。查的时候容易一路怀疑到字体、图集、缺字
+  检查上，但把图集导出成 PPM 对比两个 exe，**字节完全相同**（连发射出去的顶点 UV、
+  位置、颜色都一样），因为问题根本不在数据，在上传时机。
+  `modelviewer_pbr.cpp` 抄主 exe 时漏了这一条，就是这么中的招。
+  （顺带：`ImTextureData::GetPixels()` 交给 `setImage` 时**要自己拷一份**并挂回调 ——
+  上传是延迟的，ImGui 那边随时可能复用那块内存。）
 - **缺字是静默的**：ImGui 的"常用 2500 汉字"表**不含**"帧""锥"这种字，缺了就画成 `?`，
   不报错也不警告。所以 `src/ui.cpp` 里带了一份显式的 `kPanelGlyphs`，建完图集再逐字
   自检、缺哪个就按 `U+XXXX` 打到控制台（改面板文案后记得重生成，方法写在那个常量上方）。

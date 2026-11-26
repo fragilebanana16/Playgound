@@ -1,0 +1,188 @@
+// ============================================================================
+//  PbrFull -- 全量 PBR 材质
+// ----------------------------------------------------------------------------
+//  来源：官方 samples/sample_full_pbr.cpp
+//    "SAMPLE_FULL_PBR demonstrates physically based rendering in Filament."
+//    那个 sample 是**运行时**用 filamat::MaterialBuilder 现拼 GLSL 的；我们的
+//    预编译包里只有 filamat 的头、没有 filamat.lib（也不能链 glslang），所以照
+//    工程一贯做法：把那段着色器搬成 .mat，由 matc 离线编译
+//    （见 CMakeLists 的 modelviewer-materials 目标）。
+//
+//  和 gltfio ubershader（主程序加载 .glb 用的那个）比，这里多出来的、真正
+//  影响"像不像真的"的几条（也正是官方 sample 特意开的）：
+//    1. multiBounceAmbientOcclusion   -> AO 参与间接光，缝隙不再糊成一团黑
+//    2. specularAmbientOcclusion      -> 反射也被遮蔽（官方 sample 用 bentNormals，
+//       最准也最贵；需要在 View 上开 AmbientOcclusionOptions::bentNormals）
+//    3. 高度图视差（POM）             -> 表面有真的起伏，不是平的法线假象
+//    4. specularAntiAliasing          -> 低粗糙度下的高光不再闪成噪点
+//    5. clearCoat / anisotropy / sheen -> 清漆层、拉丝金属、布料这些材料层
+//
+//  贴图约定（都是 glTF 的约定，直接从 .glb 里抽出来的）：
+//    colorMap    albedo（sRGB）
+//    normalMap   切线空间法线（OpenGL 约定，绿通道朝上，不要翻 Y）
+//    mrMap       metallicRoughness：G = 粗糙度，B = 金属度
+//    aoMap       环境光遮蔽（R 通道）
+//    heightTex   高度（灰度）。DamagedHelmet 本身没带高度图，是用它的 albedo
+//                亮度推的（assets/textures/helmet/helmet_height.png，脚本生成）。
+//                真实资产一般会有单独的高度/位移图，这条在 README 里注明了。
+//    emissiveMap 自发光
+//
+//  逐层开关为什么用 float 而不是 matc 的编译期 #if：
+//    sample_full_pbr 是在 C++ 里按"贴图存不存在"拼 GLSL 的，所以关掉一层就少
+//    一段代码。我们是**一个编译好的材质**给所有实例用（球阵 + 头盔共享），所以
+//    改成 float 开关 + mix()。对 GPU 来说是 uniform 分支，代价可忽略。
+//
+//  另：参数名 heightTex 不叫 heightMap，是因为 matc 报
+//    "'heightMap' : no such field in structure 'materialParams'"
+//    （和内置字段撞名了），换个名字就好。
+// ============================================================================
+
+material {
+    name : PbrFull,
+    shadingModel : lit,
+
+    // 法线贴图 / 各向异性的高光抗锯齿（低粗糙度表面尤其明显）
+    specularAntiAliasing : true,
+
+    // 见文件头 1/2 条
+    multiBounceAmbientOcclusion : true,
+    specularAmbientOcclusion : bentNormals,
+
+    // 从正面看（球、封闭头盔）；反面剔除，省一半片元
+    culling : back,
+
+    // 下面这堆 mix 用得到 UV0
+    requires : [
+        uv0
+    ],
+
+    parameters : [
+        // ---- 表面参数（贴图关掉时用这些常数）----
+        { type : float3, name : baseColor },
+        { type : float,  name : roughness },
+        { type : float,  name : metallic },
+        { type : float,  name : reflectance },
+
+        // ---- 逐层开关（0 = 用上面的常数，1 = 用贴图）----
+        { type : float,  name : colorMapOn },
+        { type : float,  name : normalMapOn },
+        { type : float,  name : roughnessMapOn },
+        { type : float,  name : metallicMapOn },
+        { type : float,  name : aoMapOn },
+        { type : float,  name : heightMapOn },
+        { type : float,  name : emissiveMapOn },
+
+        // 视差深度（UV 尺度）：0.01 很浅，0.08 很深
+        { type : float,  name : heightScale },
+
+        // ---- 附加的材料层 ----
+        { type : float,  name : clearCoat },
+        { type : float,  name : clearCoatRoughness },
+        { type : float,  name : anisotropy },
+        { type : float3, name : sheenColor },
+        { type : float,  name : sheenRoughness },
+
+        // ---- 自发光（贴图关掉时用 emissive 这个色）----
+        { type : float3, name : emissive },
+
+        // ---- 贴图 ----
+        { type : sampler2d, name : colorMap },
+        { type : sampler2d, name : normalMap },
+        { type : sampler2d, name : mrMap },
+        { type : sampler2d, name : aoMap },
+        { type : sampler2d, name : heightTex },
+        { type : sampler2d, name : emissiveMap }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        vec2 uv0 = getUV0();
+
+        // --------------------------------------------------------------------
+        // 高度图视差（POM）-- 照抄 sample_full_pbr.cpp:203-239
+        //
+        // 思路：沿视线在切线空间里一层层往前找，直到"当前层深度"超过高度图的
+        // 采样值，再在最后两层之间线性插值。层数按视线与法线的夹角自适应
+        // （正对着看用少层，掠射用多层）。
+        // --------------------------------------------------------------------
+        if (materialParams.heightMapOn > 0.5) {
+            vec2 uvDx = dFdx(uv0);
+            vec2 uvDy = dFdy(uv0);
+
+            mat3 tangentFromWorld = transpose(getWorldTangentFrame());
+            vec3 v = tangentFromWorld * getWorldViewVector();
+
+            float minLayers = 8.0;
+            float maxLayers = 48.0;
+            float numLayers = mix(maxLayers, minLayers,
+                    dot(getWorldGeometricNormalVector(), getWorldViewVector()));
+
+            float layerDepth = 1.0 / numLayers;
+            float currLayerDepth = 0.0;
+
+            vec2 deltaUV = v.xy * materialParams.heightScale / (v.z * numLayers);
+            vec2 currUV = uv0;
+            float height = 1.0 - textureGrad(materialParams_heightTex, currUV, uvDx, uvDy).r;
+            for (int i = 0; i < int(numLayers); i++) {
+                currLayerDepth += layerDepth;
+                currUV -= deltaUV;
+                height = 1.0 - textureGrad(materialParams_heightTex, currUV, uvDx, uvDy).r;
+                if (height < currLayerDepth) {
+                    break;
+                }
+            }
+
+            vec2 prevUV = currUV + deltaUV;
+            float nextDepth = height - currLayerDepth;
+            float prevDepth = 1.0 - textureGrad(materialParams_heightTex, prevUV, uvDx, uvDy).r -
+                    currLayerDepth + layerDepth;
+            uv0 = mix(currUV, prevUV, nextDepth / (nextDepth - prevDepth));
+        }
+
+        // --------------------------------------------------------------------
+        // 法线：**必须在 prepareMaterial 之前**写（prepareMaterial 会用它算
+        // shading_normal / NoV / 反射向量，见 surface_shading_parameters.fs:59）。
+        // 绿通道不翻：glTF 的法线贴图是 OpenGL 约定，和 Filament 用
+        // packTangentFrame 编码的切线空间一致。
+        // （sample_full_pbr 里那句 material.normal.y *= -1.0 是给它自己那套贴图
+        //   的，不是 glTF 约定，照抄会把凸起照成凹陷。）
+        // --------------------------------------------------------------------
+        vec3 n = vec3(0.0, 0.0, 1.0);
+        if (materialParams.normalMapOn > 0.5) {
+            n = texture(materialParams_normalMap, uv0).xyz * 2.0 - 1.0;
+        }
+        material.normal = n;
+
+        prepareMaterial(material);
+
+        // --------------------------------------------------------------------
+        // 基础参数：每一层都是"常数 <-> 贴图"之间 mix
+        // --------------------------------------------------------------------
+        material.baseColor.rgb = mix(materialParams.baseColor,
+                texture(materialParams_colorMap, uv0).rgb,
+                materialParams.colorMapOn);
+
+        vec4 mr = texture(materialParams_mrMap, uv0);
+        material.roughness = mix(materialParams.roughness, mr.g, materialParams.roughnessMapOn);
+        material.metallic  = mix(materialParams.metallic,  mr.b, materialParams.metallicMapOn);
+
+        material.ambientOcclusion = mix(1.0,
+                texture(materialParams_aoMap, uv0).r,
+                materialParams.aoMapOn);
+
+        material.reflectance = materialParams.reflectance;
+
+        // 自发光
+        material.emissive = vec4(mix(materialParams.emissive,
+                texture(materialParams_emissiveMap, uv0).rgb,
+                materialParams.emissiveMapOn), 1.0);
+
+        // 附加层（默认全 0，面板上拉起来才看得见）
+        material.clearCoat          = materialParams.clearCoat;
+        material.clearCoatRoughness = materialParams.clearCoatRoughness;
+        material.anisotropy         = materialParams.anisotropy;
+        material.sheenColor         = materialParams.sheenColor;
+        material.sheenRoughness     = materialParams.sheenRoughness;
+    }
+}

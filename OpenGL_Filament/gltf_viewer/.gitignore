@@ -1,2 +1,4 @@
 build/
+assets/
+third_party/
 third_party/filament-v1.77.3-windows/

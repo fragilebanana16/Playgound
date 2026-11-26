@@ -1,0 +1,96 @@
+// ============================================================================
+//  CarPaint -- 车身漆（modelviewer_showroom）
+// ----------------------------------------------------------------------------
+//  做的是 **珠光漆（pearl paint，小米 SU7 那种"流光漆"）**：
+//
+//      同一块漆，正视是一种颜色；斜着看，颜色顺着车身曲率
+//      渐变到另一种（蓝 -> 紫、绿 -> 金……）。
+//      没有时间动画、没有发光亮带 —— 那是"彩虹轮子"，不是车漆。
+//
+//  物理原理：珠光漆的云母薄片把光分成两份干涉色，油墨层正对时
+//  反射主体色、斜视角时干涉色占上风。实现上就一件事：
+//
+//      metallic ≈ 1 时，Filament 的 baseColor 直接就是**镜面反射颜色 F0**，
+//      所以把 baseColor 沿视角（NoV）插值，高光本身就会变色 ——
+//      车身是曲的，曲面上 NoV 处处不同，颜色自然"流"起来。
+//
+//  之前失败的那一版（虹轮 + 亮带 + 时间）错在两处：动了漫反射、
+//  还把色相循环写成了时间函数 —— 观感是"贴膜变色龙"，不是珠光漆。
+//
+//  参数：
+//    baseColor              正视时的主体色（SU7 演示那种深色金属底色）
+//    topColor               掠射角时的干涉色（珠光偏移）
+//    iridescence            珠光强度 0..1（0 = 纯色金属漆）
+//    iridPower              插值曲线：小 = 还没到侧面就开始变色，大 = 只在侧缘变色
+//    metallic / roughness   金属度 / 粗糙度
+//    clearCoat              清漆层（车漆高光的"镜面"来源）
+//    clearCoatRoughness     清漆粗糙度
+//    flake                  金属漆的小碎亮片（高频噪声扰动，无贴图）
+//
+//  ★ 这个 matc 版本里自定义参数都在 materialParams.<name> 里，不是裸名字。
+// ============================================================================
+
+material {
+    name : CarPaint,
+    shadingModel : lit,
+
+    // 车漆也吃屏幕空间反射：漆面里能看见围栏/灯带以外的具体内容，
+    // 打不到屏幕的时候回落 IBL（studio 环境本身就是黑棚，所以很贴）
+    reflections : screenspace,
+
+    // 低粗糙度 + 强高光；不开这个清漆高光会闪成噪点
+    specularAntiAliasing : true,
+    multiBounceAmbientOcclusion : true,
+    specularAmbientOcclusion : bentNormals,
+
+    // glTF 的 Body 材质是 doubleSided（车门/翼子板有单层面片）
+    culling : none,
+
+    parameters : [
+        { type : float4, name : baseColor },
+        { type : float3, name : topColor },
+        { type : float,  name : iridescence },
+        { type : float,  name : iridPower },
+        { type : float,  name : metallic },
+        { type : float,  name : roughness },
+        { type : float,  name : clearCoat },
+        { type : float,  name : clearCoatRoughness },
+        { type : float,  name : flake }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        float3 N = getWorldNormalVector();
+        float3 V = getWorldViewVector();
+        float  NoV = saturate(dot(N, V));
+
+        // 珠光：同一块漆上，颜色随视角过渡 ——
+        //   w = 0  正对（NoV = 1）→ 主体色
+        //   w = 1  掠射（NoV = 0）→ 干涉色
+        // iridPower 控制这条曲线的形状。
+        float  w = pow(1.0 - NoV, materialParams.iridPower);
+        float3 albedo = mix(materialParams.baseColor.rgb,
+                            materialParams.topColor,
+                            saturate(materialParams.iridescence) * w);
+
+        // 金属漆的"金葱"颗粒：给亮度乘一点高频扰动。
+        // 世界坐标 + 大质数做伪随机（没有贴图），flake = 0 时完全关闭。
+        if (materialParams.flake > 0.0) {
+            float g = fract(sin(dot(getWorldPosition().xz, float2(127.1, 311.7))) * 43758.5453);
+            albedo *= 1.0 + (g - 0.5) * materialParams.flake;
+        }
+
+        material.baseColor = float4(albedo, 1.0);
+
+        material.metallic    = materialParams.metallic;
+        material.roughness   = materialParams.roughness;
+        material.reflectance = 1.0;
+
+        // 清漆层：车漆高光的主来源（Fresnel 由 Filament 自己算）
+        material.clearCoat          = materialParams.clearCoat;
+        material.clearCoatRoughness = materialParams.clearCoatRoughness;
+    }
+}

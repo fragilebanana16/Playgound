@@ -1,0 +1,42 @@
+material {
+    name : rectLight,
+    shadingModel : unlit,
+    blending : opaque,
+    // 面光板悬在车顶上方、正面朝下。复用"翻面"太麻烦，直接双面渲染：
+    // 从上面（俯瞰机位）和下面（英雄机位）看都亮。
+    culling : none,
+
+    // 面板专用几何（见 showroom_main.cpp 的 PanelVertex）：position + uv0，
+    // 没有切线（unlit 用不到法线/切线）。
+    requires : [
+        uv0
+    ],
+
+    parameters : [
+        { type : float3, name : glow },     // HDR 发光（>1：喂 bloom 和 SSR 镜射）
+        { type : float,  name : soft }      // 边缘渐隐：0 硬边 … 0.5 整面渐变
+    ]
+}
+
+fragment {
+    // RectAreaLight 的"看得见的那一半"：真实存在的发光矩形。
+    //   * 板本体输出 HDR 颜色 → bloom 给它泛光；
+    //   * 地板 / 车漆清漆层的 SSR 会把这块亮矩形镜像出来 —— three.js
+    //     webgl_lights_rectarealight 里最抓眼的就是这个矩形反射；
+    //   * 漫反射那另一半由 showroom_main.cpp 里板心正下方的聚光灯替身负责
+    //     （Filament 1.77 没有面光源类型，也没有 LTC 查表的高光）。
+    //
+    // ★ 注意：边缘渐隐**只能用 UV 算**。试过用 getWorldPosition() 反算板面
+    //   坐标 —— unlit 片元里它不是插值过的 varying，返回垃圾值，整块板
+    //   直接黑掉（黑如纯 0，还把后面的背景全挡了）。
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        // 软光箱的边光衰减：uv∈[0,1]，e=0.5 在板心，e=0 在板边上。
+        float2 e   = min(getUV0(), 1.0 - getUV0()) * 2.0;
+        float  fade = clamp(materialParams.soft, 0.0, 0.499) * 2.0;
+        float  mask = smoothstep(0.0, fade + 1.0e-4, min(e.x, e.y));
+
+        material.baseColor = float4(materialParams.glow * mask, 1.0);
+    }
+}

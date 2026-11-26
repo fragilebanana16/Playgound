@@ -1,0 +1,31 @@
+// ============================================================================
+//  AabbWire —— 模型包围盒的线框（12 条棱）
+//
+//  和 groundGrid.mat 一样是"调试用"材质，只是简单得多：
+//    * unlit：线框不该跟着光照忽明忽暗 —— 模型背光那一面也得看得见；
+//    * blending : transparent + depthWrite : false：
+//        - 线不会把模型"挖"掉（不写深度）；
+//        - 但深度**测试**照常，被模型挡住的那些棱自然就看不见（不会透出背面，
+//          所以看上去仍然是"套在模型外面的一个盒子"）；
+//    * 颜色是参数（线性空间，不是 sRGB），main.cpp 里设。
+//
+//  几何只有一份**单位盒子**（±0.5），换内容时只改变换 —— 见 main.cpp 的 AabbWire。
+// ============================================================================
+
+material {
+    name : AabbWire,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    culling : none,
+    parameters : [
+        { type : float4, name : color }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = materialParams.color;
+    }
+}

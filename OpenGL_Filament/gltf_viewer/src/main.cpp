@@ -35,6 +35,7 @@
 #include <shellapi.h>   // DragAcceptFiles / DragQueryFileW / DragFinish（阶段 2 的拖放）
 
 #include <cstdint>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -570,6 +571,58 @@ void destroyEnvironment(Engine* engine, Environment& env) {
 }
 
 // ---------------------------------------------------------------------------
+// 环境（IBL）列表：扫 assets/ibl/<name>/，只认 cmgen 烘出来的那一对
+//     <name>_ibl.ktx     （反射 + 球谐）
+//     <name>_skybox.ktx  （天空盒）
+//
+// 为什么不写死名单：加一套环境只要把烘好的目录丢进 assets/ibl，面板下拉
+// 自动就多一项，不用改代码（POST_BUILD 会把整个 assets/ 拷到 exe 旁边）。
+// 配对不齐的直接跳过并打一行 warn —— 多半是 cmgen 的 --deploy 目录名写错，
+// 生成出来叫 ibl_ibl.ktx 那种（见 tools/make-ibl.ps1 顶部的说明）。
+// ---------------------------------------------------------------------------
+struct IblEntry {
+    std::string name;    // 面板上显示的名字（= 目录名）
+    std::string prefix;  // 传给 loadEnvironment 的前缀，不带 _ibl / _skybox
+};
+
+std::vector<IblEntry> scanIblDirectories(const char* root) {
+    std::vector<IblEntry> out;
+    WIN32_FIND_DATAA fd;
+    const std::string pattern = std::string(root) + "\\*";
+    HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        std::fprintf(stderr, "[warn] 扫不到环境目录：%s\n", root);
+        return out;
+    }
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            continue;
+        }
+        const char* name = fd.cFileName;
+        if (name[0] == '.') {
+            continue;
+        }
+        const std::string prefix = std::string(root) + "\\" + name + "\\" + name;
+        const std::string iblPath = prefix + "_ibl.ktx";
+        const std::string skyPath = prefix + "_skybox.ktx";
+        const bool hasIbl = GetFileAttributesA(iblPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+        const bool hasSky = GetFileAttributesA(skyPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (!hasIbl || !hasSky) {
+            std::fprintf(stderr, "[warn] 跳过环境 %s（缺 %s）\n", name,
+                    hasIbl ? "_skybox.ktx" : "_ibl.ktx");
+            continue;
+        }
+        out.push_back({ name, prefix });
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+
+    // 名字排序：面板下拉的顺序稳定，不受目录创建顺序影响
+    std::sort(out.begin(), out.end(),
+            [](const IblEntry& a, const IblEntry& b) { return a.name < b.name; });
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // glTF 模型（gltfio）
 //
 // 官方 samples/gltf_viewer.cpp 的最小等价物：只留加载 + 渲染，
@@ -870,6 +923,138 @@ void destroyGround(Engine* engine, Scene* scene, Ground& g) {
     g = Ground{};
 }
 
+// ---------------------------------------------------------------------------
+// 模型 AABB 线框（面板 "显示 AABB"）
+//
+// 和地面同一个套路：**几何只有一份单位盒子**（±0.5），换内容时只改变换 ——
+//   缩放 = 包围盒尺寸、平移 = 包围盒中心。
+// 于是拖放 / F5 换模型都不用重建 buffer，改一次 TransformManager 就完事。
+//
+// 12 条棱用 LINES 画（24 个索引 = 16 + 8），线宽就是驱动的 1 像素。
+// 材质 materials/aabb.mat：unlit + 不写深度（被模型挡住的那几段看不见，
+// 但线不会把模型挖掉）。
+//
+// 默认**不进场景**（面板勾上才加）——所以不带 --aabb 时渲染结果一位不变。
+// ---------------------------------------------------------------------------
+struct AabbWire {
+    Entity            entity   = {};
+    Material*         material = nullptr;
+    MaterialInstance* mi       = nullptr;
+    VertexBuffer*     vb       = nullptr;
+    IndexBuffer*      ib       = nullptr;
+    bool              ready    = false;
+};
+
+// 单位盒子的 8 个角：前 4 个 z = -0.5，后 4 个 z = +0.5
+static const float3 AABB_CORNERS[8] = {
+    { -0.5f, -0.5f, -0.5f }, {  0.5f, -0.5f, -0.5f },
+    {  0.5f,  0.5f, -0.5f }, { -0.5f,  0.5f, -0.5f },
+    { -0.5f, -0.5f,  0.5f }, {  0.5f, -0.5f,  0.5f },
+    {  0.5f,  0.5f,  0.5f }, { -0.5f,  0.5f,  0.5f },
+};
+
+// 12 条棱 = 24 个索引：2 个底面各 4 条 + 6 条立柱
+static const uint16_t AABB_EDGES[24] = {
+    0, 1,  1, 2,  2, 3,  3, 0,     // 后面（z = -0.5）
+    4, 5,  5, 6,  6, 7,  7, 4,     // 前面（z = +0.5）
+    0, 4,  1, 5,  2, 6,  3, 7,     // 立柱
+};
+
+bool createAabbWire(Engine* engine, AabbWire& a) {
+    const std::vector<uint8_t> matData = readFile("materials/aabb.filamat");
+    if (matData.empty()) {
+        std::fprintf(stderr, "[警告] 读不到 materials/aabb.filamat，这一轮不画 AABB\n");
+        return false;
+    }
+
+    a.material = Material::Builder()
+            .package(matData.data(), matData.size())
+            .build(*engine);
+    a.mi = a.material->createInstance();
+    // 琥珀黄，稍微留一点透明度：压在模型边缘上时不至于糊死轮廓
+    a.mi->setParameter("color", float4{ 1.000f, 0.760f, 0.180f, 0.900f });
+
+    // 顶点数据是静态数组，生命周期比这条语句长 ——和三角形那边一样，
+    // BufferDescriptor 的释放回调传 nullptr 表示"这块内存不归你管"。
+    a.vb = VertexBuffer::Builder()
+            .vertexCount(8)
+            .bufferCount(1)
+            .attribute(VertexAttribute::POSITION, 0, VertexBuffer::AttributeType::FLOAT3,
+                    0, sizeof(float3))
+            .build(*engine);
+    a.vb->setBufferAt(*engine, 0,
+            VertexBuffer::BufferDescriptor(AABB_CORNERS, sizeof(AABB_CORNERS), nullptr));
+
+    a.ib = IndexBuffer::Builder()
+            .indexCount(24)
+            .bufferType(IndexBuffer::IndexType::USHORT)
+            .build(*engine);
+    a.ib->setBuffer(*engine,
+            IndexBuffer::BufferDescriptor(AABB_EDGES, sizeof(AABB_EDGES), nullptr));
+
+    a.entity = EntityManager::get().create();
+    RenderableManager::Builder(1)
+            .boundingBox({ { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f } })
+            .material(0, a.mi)
+            .geometry(0, RenderableManager::PrimitiveType::LINES, a.vb, a.ib, 0, 24)
+            .culling(false)
+            .receiveShadows(false)
+            .castShadows(false)     // 别把阴影贴图的包围盒撑大
+            .build(*engine, a.entity);
+
+    // 之后靠 setTransform 摆位置（变换组件不会自己出现）
+    TransformManager& tcm = engine->getTransformManager();
+    tcm.create(a.entity);
+
+    a.ready = true;
+    return true;
+}
+
+// 把单位盒子摆到包围盒上（缩放 + 居中）
+void placeAabbWire(Engine* engine, AabbWire& a, const Aabb& box) {
+    if (!a.ready) {
+        return;
+    }
+    const float3 mn = box.min;
+    const float3 mx = box.max;
+    const float3 size{ std::max(mx.x - mn.x, 1.0e-5f),
+                       std::max(mx.y - mn.y, 1.0e-5f),
+                       std::max(mx.z - mn.z, 1.0e-5f) };
+    const float3 center = (mn + mx) * 0.5f;
+
+    TransformManager& tcm = engine->getTransformManager();
+    tcm.setTransform(tcm.getInstance(a.entity),
+            mat4f::translation(center) * mat4f::scaling(size));
+}
+
+// 显示 / 隐藏：只 add/remove，不动资源（帧循环只在开关**变**的时候调）
+void setAabbWireVisible(Scene* scene, AabbWire& a, bool visible) {
+    if (!scene || !a.ready || !a.entity) {
+        return;
+    }
+    if (visible) {
+        scene->addEntity(a.entity);
+    } else {
+        scene->remove(a.entity);
+    }
+}
+
+void destroyAabbWire(Engine* engine, Scene* scene, AabbWire& a) {
+    if (scene && a.entity) {
+        scene->remove(a.entity);
+    }
+    if (engine && a.entity) {
+        engine->destroy(a.entity);
+    }
+    if (engine) {
+        engine->destroy(a.mi);
+        engine->destroy(a.material);
+        engine->destroy(a.vb);
+        engine->destroy(a.ib);
+    }
+    a = AabbWire{};
+}
+
 // 地面材质参数（面板上"地面网格"那一栏调的就是这几个）。
 // placeGround() 和面板的"脏值应用"共用这一份 —— 分两处写迟早会不一致。
 // ⚠ 默认值必须和阶段 2 调出来的那套**逐字一致**，否则 --shot 的基线 md5 会变。
@@ -919,6 +1104,46 @@ void placeGround(Engine* engine, Ground& g, float3 center, float floorY, float r
     tcm.setTransform(tcm.getInstance(g.entity), xform);
 
     applyGroundParams(g, radius, ctl);
+}
+
+// ---------------------------------------------------------------------------
+// SSAO（环境光遮蔽）选项
+//
+// ★ 半径必须跟着内容尺度走。Filament 出厂值是 radius = 0.3 **米**、
+//   bias = 0.0005 米（Options.h:451,459），那是官方给"1 米量级场景"调的。
+//   主程序加载的模型动辄几十上百单位（Echidna 高 182），0.3 在那个尺度下
+//   等于"AO 基本没生效"，而屏幕空间噪声一样留着 —— 看起来就是"皮肤上一层灰"。
+//
+//   官方 sample_full_pbr.cpp:164 对一只 2.5 单位的猴子用的是 radius = 0.01
+//   （≈包围盒对角线 0.4%）、bilateralThreshold = radius/2、quality = ULTRA、
+//   upsampling = HIGH。这里按同一个**比例**缩放，比例取 0.6%（落在那个区间里，
+//   大小模型观感一致）：半径 = 包围盒对角线 × 0.006，bias = 半径 × 0.05
+//   （官方那个 bias 就是这个比例），bilateralThreshold = 半径 / 2。
+//
+//   sceneRadius 传的是包围球半径（camRadius = 半对角线），所以对角线 = 两倍。
+// ---------------------------------------------------------------------------
+constexpr float kAoRadiusFactor = 0.006f;
+
+float applyAoOptions(View* view, const UiControls& c, float sceneRadius) {
+    View::AmbientOcclusionOptions ssao;
+    ssao.enabled = c.ssao;
+    if (!c.ssao) {
+        view->setAmbientOcclusionOptions(ssao);
+        return 0.0f;
+    }
+
+    const float radius = c.aoAutoRadius
+            ? std::clamp(sceneRadius * 2.0f * kAoRadiusFactor, 0.002f, 10.0f)
+            : std::clamp(c.aoRadius, 0.002f, 10.0f);
+
+    ssao.radius             = radius;
+    ssao.bias               = radius * 0.05f;
+    ssao.bilateralThreshold = radius * 0.5f;
+    ssao.quality            = View::QualityLevel::HIGH;
+    ssao.lowPassFilter      = View::QualityLevel::MEDIUM;
+    ssao.upsampling         = static_cast<View::QualityLevel>(c.ssaoQuality);
+    view->setAmbientOcclusionOptions(ssao);
+    return radius;
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,7 +1390,8 @@ struct Screenshot {
     }
 };
 
-void printBanner(bool triangleMode, bool envOk, bool contentOk, bool groundOk) {
+void printBanner(bool triangleMode, bool envOk, bool contentOk, bool groundOk,
+        const char* envPrefix) {
     std::printf(
         "\n"
         "========================================================\n"
@@ -1191,6 +1417,8 @@ void printBanner(bool triangleMode, bool envOk, bool contentOk, bool groundOk) {
             contentOk ? "OK" : "FAIL");
     }
 
+    const std::string envFiles =
+            std::string(envPrefix) + "_ibl.ktx / " + envPrefix + "_skybox.ktx";
     std::printf(
         "--------------------------------------------------------\n"
         " 画质: 4x MSAA / SSAO / Bloom / PCF 阴影     [OK]\n"
@@ -1203,7 +1431,7 @@ void printBanner(bool triangleMode, bool envOk, bool contentOk, bool groundOk) {
         " 文件: 拖 .glb 到窗口 / F5 重新加载    ESC 退出\n"
         "========================================================\n\n",
         groundOk ? "OK" : "SKIP",
-        "assets/ibl/lightroom_14b/lightroom_14b_*.ktx");
+        envFiles.c_str());
 }
 
 } // namespace
@@ -1241,9 +1469,12 @@ int main(int argc, char** argv) {
     const char* positional  = nullptr;
     Screenshot  shot;
     int         framesLimit = 0;      // >0 时渲染这么多帧后自动退出（便于测量/压测）
+    int         shotDelay   = 0;      // --shot-delay N：先跑 N 帧再截图（默认 0 = 第一帧就截）
     // 窗口显示与否：--hidden 强制隐藏，--show 强制显示（覆盖 --shot 的默认隐藏）。
     bool        wantHidden  = false;
     bool        wantShow    = false;
+    std::string wantIbl;              // --ibl <name>：启动时用哪套环境（默认 lightroom_14b）
+    std::string wantIbl2;             // --ibl2 <name>：截图时在第 6 帧模拟面板换环境（验证运行中切换）
     int         wantUi      = -1;     // 面板显隐：-1 = 没表态（按是不是截图路径定）
 
     // 面板上的所有旋钮（阶段 3，实现在 src/ui.cpp）。
@@ -1256,6 +1487,13 @@ int main(int argc, char** argv) {
             shot.path = argv[++i];
         } else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             framesLimit = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--shot-delay") == 0 && i + 1 < argc) {
+            // 截图前先跑 N 帧。默认 0（第一帧就截）= 老行为，基线不受影响。
+            // 用途：运行中切换（--ibl2）之类要等几帧才稳定的情况。
+            shotDelay = std::atoi(argv[++i]);
+            if (shotDelay < 0) {
+                shotDelay = 0;
+            }
         } else if (std::strcmp(argv[i], "--damping") == 0 && i + 1 < argc) {
             // 轨道相机阻尼速率 K（1/秒），默认 15 —— 抄的是官方 Manipulator.h:140
             // 给 flightMoveDamping 的推荐值（"a good default is 15"）。
@@ -1286,6 +1524,48 @@ int main(int argc, char** argv) {
             wantUi = 0;
         } else if (std::strcmp(argv[i], "--verbose") == 0) {
             uiCtl.logCamera = true;   // 面板上"控制台打印相机姿态"那个勾
+        } else if (std::strcmp(argv[i], "--aabb") == 0) {
+            // 显示模型包围盒线框（等价于面板上的"显示 AABB"）
+            uiCtl.showAabb = true;
+            uiCtl.dirty    = true;
+        } else if (std::strcmp(argv[i], "--ibl") == 0 && i + 1 < argc) {
+            // 启动时用哪套环境：名字 = assets/ibl 下的目录名（不带 _ibl.ktx）
+            wantIbl = argv[++i];
+        } else if (std::strcmp(argv[i], "--ibl2") == 0 && i + 1 < argc) {
+            // 仅供 --shot：跑到第 6 帧时把下拉切到这套环境，验证"运行中换图"那条路
+            wantIbl2 = argv[++i];
+        } else if (std::strncmp(argv[i], "--no-", 5) == 0) {
+            // ------------------------------------------------------------------
+            // 诊断开关：把面板上那些渲染开关在**命令行**里关掉。
+            //
+            // 用途是"无头 bisect"：某个模型渲染不对时，逐项关掉再截图对比，
+            // 一眼能看出是谁造成的（比如关掉阴影后花纹消失 = 阴影 acne）。
+            // 面板上点也能关，但那要动真鼠标、而且一次只能关一个。
+            //
+            // ★ 一个都不指定时，uiCtl 保持出厂值 —— --shot 那四个基线仍然不变。
+            //   指定了才把 dirty 置上，让帧循环第一帧按这批值落一遍
+            //   （applyControls() 用的就是 uiCtl，见那里的注释）。
+            // ------------------------------------------------------------------
+            const char* what = argv[i] + 5;
+            bool known = true;
+            if      (std::strcmp(what, "shadows") == 0) uiCtl.shadows        = false;
+            else if (std::strcmp(what, "ssao")    == 0) uiCtl.ssao           = false;
+            else if (std::strcmp(what, "bloom")   == 0) uiCtl.bloom          = false;
+            else if (std::strcmp(what, "post")    == 0) uiCtl.postProcessing = false;
+            else if (std::strcmp(what, "dither")  == 0) uiCtl.dithering      = false;
+            else if (std::strcmp(what, "msaa")    == 0) uiCtl.msaa           = false;
+            else if (std::strcmp(what, "aa")      == 0) uiCtl.aaMode         = 0;
+            else if (std::strcmp(what, "ibl")     == 0) uiCtl.ibl            = false;
+            else if (std::strcmp(what, "skybox")  == 0) uiCtl.skybox         = false;
+            else if (std::strcmp(what, "ground")  == 0) uiCtl.groundVisible  = false;
+            else if (std::strcmp(what, "culling") == 0) uiCtl.frustumCulling = false;
+            else known = false;
+
+            if (known) {
+                uiCtl.dirty = true;
+            } else {
+                std::fprintf(stderr, "[warn] 不认识的开关：%s（忽略）\n", argv[i]);
+            }
         } else if (argv[i][0] != '-') {
             positional = argv[i];
         }
@@ -1420,7 +1700,7 @@ int main(int argc, char** argv) {
     View::AmbientOcclusionOptions ssao;
     ssao.enabled    = true;
     ssao.upsampling = View::QualityLevel::HIGH;      // ViewerGui.cpp:453 也是 HIGH
-    view->setAmbientOcclusionOptions(ssao);
+    view->setAmbientOcclusionOptions(ssao);          // 半径/质量在 resetView() 里按内容尺度重设
 
     view->setBloomOptions({ .enabled = true });
     view->setDithering(View::Dithering::TEMPORAL);
@@ -1433,8 +1713,45 @@ int main(int argc, char** argv) {
     // 2. 环境光照
     // ------------------------------------------------------------------
     Environment env;
-    const bool envOk = loadEnvironment(engine,
-            "assets/ibl/lightroom_14b/lightroom_14b", env);
+
+    // 环境列表：扫 assets/ibl/<name>/，默认用 lightroom_14b，--ibl <name> 可以换。
+    // 名字同时喂给面板下拉（uiCtl.iblNames），两边用的是同一份列表。
+    std::vector<IblEntry> iblList = scanIblDirectories("assets/ibl");
+    size_t iblCurrent = 0;
+    for (size_t i = 0; i < iblList.size(); ++i) {
+        if (iblList[i].name == "lightroom_14b") {
+            iblCurrent = i;
+            break;
+        }
+    }
+    if (!wantIbl.empty()) {
+        bool found = false;
+        for (size_t i = 0; i < iblList.size(); ++i) {
+            if (iblList[i].name == wantIbl) {
+                iblCurrent = i;
+                found      = true;
+                break;
+            }
+        }
+        if (!found) {
+            std::fprintf(stderr, "[warn] 没有叫 \"%s\" 的环境，可用的有：", wantIbl.c_str());
+            for (const IblEntry& e : iblList) {
+                std::fprintf(stderr, " %s", e.name.c_str());
+            }
+            std::fprintf(stderr, "\n");
+        }
+    }
+    uiCtl.iblNames.reserve(iblList.size());
+    for (const IblEntry& e : iblList) {
+        uiCtl.iblNames.push_back(e.name);
+    }
+    uiCtl.iblIndex = static_cast<int>(iblCurrent);
+
+    // 一套都没扫到时退回写死的官方路径（assets 被动过也能跑起来）
+    const std::string iblPrefix = iblList.empty()
+            ? std::string("assets/ibl/lightroom_14b/lightroom_14b")
+            : iblList[iblCurrent].prefix;
+    const bool envOk = loadEnvironment(engine, iblPrefix.c_str(), env);
     // 面板上 IBL / 天空盒是能单独关掉的，所以这两个指针得留着
     //（关掉时就是往 scene 上传 nullptr）。没有 IBL 时的兜底天空盒也要记住，
     // 否则"关掉天空盒再打开"会把兜底那个弄丢。
@@ -1447,7 +1764,42 @@ int main(int argc, char** argv) {
         fallbackSkybox = Skybox::Builder().color({ 0.1f, 0.125f, 0.25f, 1.0f }).build(*engine);
         scene->setSkybox(fallbackSkybox);
     }
-    Skybox* const skyboxInUse = envOk ? env.skybox : fallbackSkybox;
+    Skybox* skyboxInUse = envOk ? env.skybox : fallbackSkybox;
+
+    // ------------------------------------------------------------------
+    // 环境切换（面板下拉 / 运行中换图）
+    //
+    // 顺序很重要：先把新的一套**完整建好**，成功了才动场景；失败就继续用旧的。
+    // 旧的也不能当场拆 —— Ktx1Reader 是异步上传的，Texture 的 PixelBufferDescriptor
+    // 还指着 Environment::bytes* 那块内存，拆早了就是 use-after-free。
+    // 所以旧环境先挪进 retiredEnvs 晾两帧，帧循环里再真拆。
+    // ------------------------------------------------------------------
+    struct RetiredEnv {
+        Environment env;
+        int         framesLeft;
+    };
+    std::vector<RetiredEnv> retiredEnvs;
+
+    const auto switchEnvironment = [&](size_t idx) {
+        if (idx >= iblList.size() || idx == iblCurrent) {
+            return;
+        }
+        Environment next;
+        if (!loadEnvironment(engine, iblList[idx].prefix.c_str(), next)) {
+            std::fprintf(stderr, "[warn] 环境 %s 加载失败，继续用 %s\n",
+                    iblList[idx].name.c_str(), iblList[iblCurrent].name.c_str());
+            destroyEnvironment(engine, next);
+            uiCtl.iblIndex = static_cast<int>(iblCurrent);   // 下拉框弹回旧的那项
+            return;
+        }
+        retiredEnvs.push_back({ std::move(env), 2 });
+        env         = std::move(next);
+        skyboxInUse = env.skybox;
+        iblCurrent  = idx;
+        uiCtl.iblIndex = static_cast<int>(idx);
+        std::printf(" [env]      %s  (%s_*.ktx)\n",
+                iblList[idx].name.c_str(), iblList[idx].prefix.c_str());
+    };
 
     // ------------------------------------------------------------------
     // 3. 太阳光
@@ -1545,7 +1897,12 @@ int main(int argc, char** argv) {
     Ground ground;
     createGround(engine, scene, ground);
 
-    printBanner(triangleMode, envOk, contentOk, ground.ready);
+    // AABB 线框（调试）：**先不进场景**，面板勾上 / --aabb 才加进去
+    //（所以不带这个开关时渲染结果和以前逐位相同，--shot 基线不受影响）
+    AabbWire aabbWire;
+    createAabbWire(engine, aabbWire);
+
+    printBanner(triangleMode, envOk, contentOk, ground.ready, iblPrefix.c_str());
 
     if (triangleMode) {
         std::printf(" [preset]  roughness/metallic = %s\n", preset);
@@ -1603,6 +1960,14 @@ int main(int argc, char** argv) {
                     uiCtl);
         }
 
+        // AABB 线框跟着内容走（三角形模式就套它那个固定盒子，方便对比）
+        if (triangleMode) {
+            placeAabbWire(engine, aabbWire,
+                    Aabb{ float3{ -1.2f, -1.2f, -0.2f }, float3{ 1.2f, 1.2f, 0.2f } });
+        } else {
+            placeAabbWire(engine, aabbWire, model.bounds);
+        }
+
         // 滚轮一格 ≈ 移动初始距离的 8%，这样大小不同的模型手感一致
         delete gManipulator;
         gManipulator = buildManipulator(camHomeEye, camHomeTarget,
@@ -1626,6 +1991,10 @@ int main(int argc, char** argv) {
         dampTarget = camHomeTarget;
         dampDist   = camHomeDistance;
         toSpherical(normalize(camHomeEye - camHomeTarget), &dampTheta, &dampPhi);
+
+        // SSAO 半径按**这次**内容的尺度重算（见 applyAoOptions 上面的说明）
+        uiCtl.info.aoRadiusUsed = applyAoOptions(view, uiCtl, camRadius);
+        uiCtl.info.aoBiasUsed   = uiCtl.info.aoRadiusUsed * 0.05f;
     };
 
     resetView();
@@ -1680,6 +2049,7 @@ int main(int argc, char** argv) {
     // 阻尼 K / 视场角 / 日志开关不在里面：那几个帧循环是直接读的。
     // ------------------------------------------------------------------
     bool groundShown = true;   // 地面此刻在不在场景里（别重复 add/remove）
+    bool aabbShown   = false;  // AABB 线框此刻在不在场景里（见 applyControls 末尾）
     const auto applyControls = [&]() {
         view->setPostProcessingEnabled(uiCtl.postProcessing);
 
@@ -1692,10 +2062,9 @@ int main(int argc, char** argv) {
         view->setAntiAliasing(uiCtl.aaMode == 0 ? View::AntiAliasing::NONE
                                                 : View::AntiAliasing::FXAA);
 
-        View::AmbientOcclusionOptions ssao;
-        ssao.enabled    = uiCtl.ssao;
-        ssao.upsampling = static_cast<View::QualityLevel>(uiCtl.ssaoQuality);
-        view->setAmbientOcclusionOptions(ssao);
+        // SSAO：开关 + 半径（自动时按包围球半径算）+ 升采样质量
+        uiCtl.info.aoRadiusUsed = applyAoOptions(view, uiCtl, camRadius);
+        uiCtl.info.aoBiasUsed   = uiCtl.info.aoRadiusUsed * 0.05f;
 
         View::BloomOptions bloom;
         bloom.enabled  = uiCtl.bloom;
@@ -1709,7 +2078,11 @@ int main(int argc, char** argv) {
                                            : View::Dithering::NONE);
         view->setFrustumCullingEnabled(uiCtl.frustumCulling);
 
-        // 环境光：IBL 和天空盒可以单独关（往 scene 上传 nullptr 就是关）
+        // 面板上换了环境：拆旧建新（失败会自己把下拉框弹回旧项）。
+        // 下面两行再把（新的）IBL / 天空盒挂到场景上。
+        if (uiCtl.iblIndex >= 0 && static_cast<size_t>(uiCtl.iblIndex) < iblList.size()) {
+            switchEnvironment(static_cast<size_t>(uiCtl.iblIndex));
+        }
         scene->setIndirectLight(uiCtl.ibl ? env.indirectLight : nullptr);
         scene->setSkybox(uiCtl.skybox ? skyboxInUse : nullptr);
 
@@ -1732,6 +2105,12 @@ int main(int argc, char** argv) {
             }
             applyGroundParams(ground, camRadius, uiCtl);
         }
+
+        // AABB 线框：只在开关变过的时候 add/remove（不重建任何资源）
+        if (uiCtl.showAabb != aabbShown) {
+            setAabbWireVisible(scene, aabbWire, uiCtl.showAabb);
+            aabbShown = uiCtl.showAabb;
+        }
     };
 
     if (verbose) {
@@ -1742,9 +2121,21 @@ int main(int argc, char** argv) {
 
     std::printf(" [usage]    modelviewer.exe [<model.glb> | default|metal|rough]\n");
     std::printf("                          [--shot out.bmp] [--frames N] [--verbose] [--damping K]\n");
+    std::printf("                          [--shot-delay N]     （先跑 N 帧再截；默认 0）\n");
     std::printf("                          [--show | --hidden]   （--shot 默认隐藏窗口）\n");
     std::printf("                          [--size 1600x900]     （默认 1280x720）\n");
     std::printf("                          [--ui | --no-ui]      （控制面板显隐；--shot 默认关）\n");
+    std::printf("                          [--aabb]              （显示模型包围盒线框）\n");
+    std::printf("                          [--ibl NAME]          （环境：assets/ibl 下的目录名，见下）\n");
+    std::printf(" [环境]     ");
+    for (size_t i = 0; i < iblList.size(); ++i) {
+        std::printf(" %s%s", iblList[i].name.c_str(),
+                (i == static_cast<size_t>(uiCtl.iblIndex)) ? "*" : "");
+    }
+    std::printf("   （* = 当前，面板\"光照 > 环境\"可切）\n");
+    std::printf(" [诊断]     --no-shadows --no-ssao --no-bloom --no-post --no-dither\n");
+    std::printf("            --no-msaa --no-aa --no-ibl --no-skybox --no-ground --no-culling\n");
+    std::printf("            （逐项关掉再截图对比，用来 bisect 某个模型的花纹/瑕疵是谁造成的）\n");
     std::printf(" [鼠标]     左键旋转   右键平移   滚轮推拉   R 键复位视角   ESC 退出\n");
     std::printf(" [键盘]     F5 重新加载当前文件（导出覆盖后重看一眼，不用重启）\n");
     std::printf("            F1 开关左上角控制面板（画质 / 光照 / 地面 / 相机 / 调试）\n");
@@ -1827,6 +2218,17 @@ int main(int argc, char** argv) {
             break;
         }
 
+        // ---- 换环境时退休的旧 IBL：晾够两帧再真拆 ----
+        // （Ktx1Reader 的像素上传是异步的，见 switchEnvironment 上面的说明）
+        for (size_t i = 0; i < retiredEnvs.size();) {
+            if (--retiredEnvs[i].framesLeft <= 0) {
+                destroyEnvironment(engine, retiredEnvs[i].env);
+                retiredEnvs.erase(retiredEnvs.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+
         // ---- 面板上的按钮（一次性动作）----
         // 都走和键盘完全同一条路，不另开分支：重新加载 == F5，复位视角 == R
         if (uiCtl.requestReload) {
@@ -1837,6 +2239,19 @@ int main(int argc, char** argv) {
             uiCtl.requestReset = false;
             gManipulator->jumpToBookmark(gHomeBookmark);
             gPivotReset = true;
+        }
+
+        // ---- 截图专用：第 6 帧模拟"面板下拉换环境" ----
+        // 走的是和真点击完全相同的路（改 iblIndex + dirty -> applyControls ->
+        // switchEnvironment），用来在无头环境下验证运行中换图不会崩、图真的变了。
+        if (!wantIbl2.empty() && frameCount == 6) {
+            for (size_t i = 0; i < iblList.size(); ++i) {
+                if (iblList[i].name == wantIbl2) {
+                    uiCtl.iblIndex = static_cast<int>(i);
+                    uiCtl.dirty    = true;
+                    break;
+                }
+            }
         }
 
         // ---- 面板上动过渲染相关的控件：整套设置重新落一遍 ----
@@ -2096,7 +2511,7 @@ int main(int argc, char** argv) {
             // 截图：必须在 beginFrame 之后、endFrame 之前发出。
             // 放在两遍渲染**之后** —— 默认不画面板时和以前逐像素一致，
             // 加 --ui 时能把面板一起截进来。
-            if (shot.pending && shot.path) {
+            if (shot.pending && shot.path && frameCount >= static_cast<uint64_t>(shotDelay)) {
                 shot.pending = false;
                 const size_t size = static_cast<size_t>(w) * h * 4;
                 renderer->readPixels(0, 0, w, h,
@@ -2135,7 +2550,14 @@ int main(int argc, char** argv) {
         ++frameCount;
 
         if (framesLimit > 0 && frameCount >= framesLimit) {
-            gRunning = false;
+            // ★ 有截图在等的话不能就这么退出：readPixels 是**异步**的，
+            //   帧数到了而读回还没落盘时退出，会走到下面的清理路径 ——
+            //   结果要么是挂 8~11 秒的 FENCE 等待，要么回调在拆引擎的过程中才到
+            //   （重模型 + --frames 1 实测偶发：进程没了、bmp 也没生成）。
+            //   非 --shot 的用法（压测 / 定帧退出）一行行为都没变。
+            if (!shot.path || shot.finished) {
+                gRunning = false;
+            }
         }
 
         // 截图落盘后立刻退出进程，跳过 Filament 的清理。
@@ -2209,6 +2631,7 @@ int main(int argc, char** argv) {
         step("index buffer",      [&] { engine->destroy(ib); });
     }
     step("ground",            [&] { destroyGround(engine, scene, ground); });
+    step("aabb wire",         [&] { destroyAabbWire(engine, scene, aabbWire); });
     step("sun light",         [&] { engine->destroy(sunEntity); });
     step("indirect light",    [&] { engine->destroy(env.indirectLight); });
     step("skybox",            [&] { engine->destroy(env.skybox); });

@@ -1,0 +1,46 @@
+// ============================================================================
+//  StudioWall -- 展厅背景（modelviewer_showroom）
+// ----------------------------------------------------------------------------
+//  摄影棚的"无缝背景"：哑光、深灰、越往高处越暗。
+//  不做成纯黑是故意的：纯黑会让车顶和轮胎的轮廓线糊掉；留一点点上暗下亮的
+//  渐变，车身边缘才有一条能看清的轮廓（就是摄影棚里背景纸被打亮的那一圈）。
+//
+//  culling : none —— 同一块单位方片会被摆成四面墙 + 天花板（有的朝里有的朝外），
+//  绕序没法统一，索性双面。
+// ============================================================================
+
+material {
+    name : StudioWall,
+    shadingModel : lit,
+    culling : none,
+
+    multiBounceAmbientOcclusion : true,
+    specularAmbientOcclusion : bentNormals,
+
+    parameters : [
+        { type : float4, name : baseColor },
+        { type : float,  name : roughness },
+        { type : float,  name : reflectance },
+        { type : float,  name : floorY },
+        { type : float,  name : height },
+        { type : float,  name : bottomGlow }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        // 0 = 地面高度，1 = 天花板
+        float h = saturate((getWorldPosition().y - materialParams.floorY)
+                / max(materialParams.height, 0.001));
+
+        // 底部一圈微微亮起（背景纸打在灯下的效果），越高越暗
+        float glow = materialParams.bottomGlow * exp(-h * 6.0);
+        material.baseColor.rgb = materialParams.baseColor.rgb * mix(0.55, 1.0, 1.0 - h) + glow;
+        material.baseColor.a = 1.0;
+
+        material.roughness   = materialParams.roughness;
+        material.reflectance = materialParams.reflectance;
+    }
+}

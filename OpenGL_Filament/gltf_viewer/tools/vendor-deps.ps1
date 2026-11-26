@@ -7,7 +7,7 @@
 #      to the source tree or to the original release package are needed.
 #      It also vendors the two things the release package does NOT ship and
 #      that are therefore compiled from source:
-#          third_party\imgui\   ImGui 1.92.5 core + imgui_impl_win32
+#          third_party\imgui\   ImGui 1.92.5 core + imgui_impl_win32 + imgui_impl_opengl3
 #          src\filagui\         Filament's ImGui bridge (libs/filagui)
 #
 #  Run it when
@@ -110,14 +110,26 @@ foreach ($f in @('cgltf.h','cgltf_write.h','LICENSE','README.md')) {
 Copy-Dir (Join-Path $FilamentSrc 'libs\filabridge\include') (Join-Path $ExtraDst 'filabridge')
 Copy-Dir (Join-Path $FilamentSrc 'libs\utils\include')      (Join-Path $ExtraDst 'utils')
 
+#     stb_image / stb_truetype are single-header libraries.  Only the header is
+#     copied: the implementation lives inside the release package's stb.lib
+#     (whose single source file is just "#define STB_IMAGE_IMPLEMENTATION").
+#     Callers must therefore NEVER define STB_IMAGE_IMPLEMENTATION themselves.
+$stbSrc = Join-Path $FilamentSrc 'third_party\stb'
+foreach ($f in @('stb_image.h','stb_image_write.h','stb_truetype.h','LICENSE')) {
+    Copy-One (Join-Path $stbSrc $f) (Join-Path $ExtraDst "stb\$f")
+}
+
 # --- 5. ImGui + filagui -- compiled from source, NOT linked ----------------
 #     The release package ships no imgui.lib / filagui.lib and no filagui or
 #     filamentapp headers, so the control panel is built from source:
-#         third_party\imgui\   ImGui core (4 cpp) + the Win32 input backend
+#         third_party\imgui\   ImGui core (4 cpp) + the Win32 / OpenGL3 backends
 #         src\filagui\         Filament's ImGui -> Filament bridge
 #     imgui_demo.cpp is deliberately skipped (it only exists for the demo
 #     window; the build would be dead weight).  The backend files normally live
 #     in backends\ -- they are flattened into the same directory here.
+#     imgui_impl_opengl3.* is only used by modelviewer_notes (raw OpenGL 3.3,
+#     the other exes go through filagui/Filament); it brings its own tiny GL
+#     loader, which is why the loader header is copied too.
 Write-Host "[5/6] imgui + filagui (sources) ..."
 $imguiSrc = Join-Path $FilamentSrc 'third_party\imgui'
 foreach ($f in @('imgui.cpp','imgui.h','imgui_draw.cpp','imgui_internal.h',
@@ -125,7 +137,9 @@ foreach ($f in @('imgui.cpp','imgui.h','imgui_draw.cpp','imgui_internal.h',
                  'imstb_rectpack.h','imstb_textedit.h','imstb_truetype.h','LICENSE.txt')) {
     Copy-One (Join-Path $imguiSrc $f) (Join-Path $ImguiDst $f)
 }
-foreach ($f in @('imgui_impl_win32.cpp','imgui_impl_win32.h')) {
+foreach ($f in @('imgui_impl_win32.cpp','imgui_impl_win32.h',
+                 'imgui_impl_opengl3.cpp','imgui_impl_opengl3.h',
+                 'imgui_impl_opengl3_loader.h')) {
     Copy-One (Join-Path $imguiSrc "backends\$f") (Join-Path $ImguiDst $f)
 }
 $filaguiSrc = Join-Path $FilamentSrc 'libs\filagui'

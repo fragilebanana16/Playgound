@@ -1,0 +1,70 @@
+// ============================================================================
+//  StudioFloor -- 展厅地面（modelviewer_showroom）
+// ----------------------------------------------------------------------------
+//  一句台子：**干净的镜面地板**。
+//    * roughness 很低 + clearCoat = 1 -> 天花板灯带的反射是一条条长亮条；
+//    * 但只有 IBL 反射（地板照不到车），所以 showroom_main.cpp 还会打开
+//      View 的 ScreenSpaceReflections（SSR）—— 车在屏幕里，地板就能"照"到它。
+//      这是 Filament 能做到的、最接近光追的东西（屏幕空间，画面外的物体没有）。
+//    * center / radius 用来做一个**车下的光池**：离车越远越暗，远处还会变粗糙
+//      （真实摄影棚的地面边缘不会一直是镜子，太远的地方糊掉反而更像真的）。
+//
+//  culling : back —— 地板是单面（法线 +Y），绕序在 main.cpp 的 GROUND_INDICES
+//  里已经调好了，别改。
+// ============================================================================
+
+material {
+    name : StudioFloor,
+    shadingModel : lit,
+    culling : back,
+
+    // ★ 没有这行 SSR 是"开了但看不见"：Filament 材质默认 reflections=DEFAULT，
+    //   镜面反射只采样 IBL；声明 screenSpace 反射才会去采样屏幕内容
+    //   （打不到的像素回落到 IBL），View 那边 ScreenSpaceReflectionsOptions 也得开。
+    reflections : screenspace,
+
+    specularAntiAliasing : true,
+    // ★ multiBounceAO 曾怀疑把掠射角的反射"弹"量推高成白 wash——实测两次对照
+    //   无差异，但展厅地板是纯镜面，弹光修正意义不大，关掉省一次性能。
+    multiBounceAmbientOcclusion : false,
+    specularAmbientOcclusion : none,
+
+    parameters : [
+        { type : float4, name : baseColor },
+        { type : float,  name : roughness },
+        { type : float,  name : reflectance },
+        { type : float,  name : clearCoat },
+        { type : float,  name : clearCoatRoughness },
+        { type : float3, name : center },
+        { type : float,  name : radius },
+        { type : float,  name : pool }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        float3 wp = getWorldPosition();
+        // r = 0 在车正下方，1 = 车的包围球半径处
+        float r = length(wp.xz - materialParams.center.xz) / max(materialParams.radius, 0.001);
+
+        // 光池：车下一圈微亮（模拟摄影棚顶灯打在地上 + 车漆的漫反射）
+        float poolMask = exp(-r * r * 1.8);
+
+        // 远处压暗 + 变糙：地板边缘不会一直是镜子。
+        // ★ 掠射角的白色 wash 有三个载体（菲涅尔同时在放大它们）：
+        //   clearCoat 层、reflectance 的镜面项、baseColor 本身 —— **一个都不能留**：
+        //   只压 baseColor 那轮，clearCoat 还在，墙边照样泛白。
+        float far = smoothstep(1.2f, 4.0f, r);
+
+        material.baseColor.rgb = materialParams.baseColor.rgb * mix(1.0, 0.12, far)
+                               + materialParams.pool * poolMask;
+        material.baseColor.a = 1.0;
+
+        material.roughness          = mix(materialParams.roughness, min(0.55, materialParams.roughness * 3.0), far);
+        material.reflectance        = materialParams.reflectance * mix(1.0, 0.30, far);
+        material.clearCoat          = materialParams.clearCoat * (1.0 - 0.95 * far);
+        material.clearCoatRoughness = materialParams.clearCoatRoughness + 0.25 * far;
+    }
+}

@@ -1,8 +1,7 @@
 @echo off
-chcp 65001 >nul
 setlocal enabledelayedexpansion
 
-:: 项目根目录（bat 所在目录）
+:: Project root (directory of this bat file)
 set "ROOT=%~dp0"
 set "BUILD_DIR=%ROOT%build"
 set "EXE_REL=build\Release\modelviewer.exe"
@@ -13,56 +12,51 @@ set "GENERATOR=Visual Studio 17 2022"
 cd /d "%ROOT%"
 cls
 echo ========================================
-echo   ModelViewer 一键编译运行
+echo   ModelViewer Build and Run
 echo ========================================
 echo.
 
-:: 首次或无工程时配置 CMake
+:: Configure CMake on first run or if project is missing
 if not exist "%BUILD_DIR%\modelviewer.vcxproj" (
-    echo [DEBUG] 未检测到工程，准备执行 CMake 配置...
+    echo [DEBUG] No project found, running CMake configure...
     if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
     cmake -G "%GENERATOR%" -A x64 -S "%ROOT%" -B "%BUILD_DIR%"
     if errorlevel 1 (
         echo.
-        echo [ERROR] CMake 配置失败！
+        echo [ERROR] CMake configure failed!
         goto RETRY_PROMPT
     )
 ) else (
-    echo [DEBUG] 已检测到工程，跳过配置
+    echo [DEBUG] Project found, skipping configure
 )
 
-:: 编译
-echo [DEBUG] 正在编译 (%CONFIG%)...
+:: Build
+echo [DEBUG] Building [%CONFIG%]...
 cmake --build "%BUILD_DIR%" --config %CONFIG%
 if errorlevel 1 (
     echo.
-    echo [ERROR] 编译失败！
+    echo [ERROR] Build failed!
     goto RETRY_PROMPT
 )
 
-:: 运行（从项目根目录启动，保证 assets/ 相对路径可用；
-::        CMake 也会把 assets/ 拷到 exe 旁边，两条路都通）
+:: Run from project root so relative assets/ path works
+:: (CMake also copies assets/ next to the exe, so either way works)
 if exist "%ROOT%%EXE_REL%" (
     cd /d "%ROOT%"
     "%ROOT%%EXE_REL%"
     echo.
-    echo [DEBUG] 程序运行结束，返回码: !errorlevel!
+    echo [DEBUG] Program exited, return code: !errorlevel!
 ) else (
     echo.
-    echo [ERROR] 未找到可执行文件: %EXE_REL%
+    echo [ERROR] Executable not found: %EXE_REL%
 )
 
 :RETRY_PROMPT
 echo.
-echo [按 Enter] 重新编译运行  ^|  [按 r] 重置 CMake  ^|  [按 n] 退出
-echo.
-set "KEY="
-for /f "delims=" %%K in ('powershell -NoProfile -Command "$key = $host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown'); $key.Character"') do (
-    set "KEY=%%K"
-)
-if /i "!KEY!"=="n" exit /b 0
-if /i "!KEY!"=="r" (
-    echo [DEBUG] 正在清理 build 目录...
+choice /c BRQ /n /m "[B] Rebuild and run  |  [R] Reset CMake  |  [Q] Quit: "
+if errorlevel 3 exit /b 0
+if errorlevel 2 (
+    echo [DEBUG] Cleaning build directory...
     cd /d "%ROOT%"
     rd /s /q build 2>nul
 )

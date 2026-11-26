@@ -20,6 +20,7 @@
 #include <unordered_map>
 // ★ 改动：读 materials/*.filamat 用（官方不需要，它读的是内嵌数组）
 #include <cstdio>
+#include <cstring>
 #include <cassert>
 #include <cstdint>
 
@@ -253,9 +254,16 @@ void ImGuiHelper::processImGuiCommands(ImDrawData* commands, const ImGuiIO& io) 
                         .build(*mEngine);
                 IM_ASSERT(tex->Format == ImTextureFormat_RGBA32);
                 const int size = tex->Width * tex->Height * 4;
-                Texture::PixelBufferDescriptor pb(tex->GetPixels(), size,
+                // 必须自己拷一份：setImage 是延迟上传的，ImGui 那边随时可能复用/释放
+                // 这块像素内存（实测 CJK 字模会因此变成灰块）。
+                uint8_t* copy = new uint8_t[size];
+                std::memcpy(copy, tex->GetPixels(), static_cast<size_t>(size));
+                Texture::PixelBufferDescriptor pb(copy, size,
                                                 Texture::Format::RGBA,
-                                                Texture::Type::UBYTE);
+                                                Texture::Type::UBYTE,
+                                                [](void* buf, size_t, void*) {
+                                                    delete[] static_cast<uint8_t*>(buf);
+                                                });
                 ftex->setImage(*mEngine, 0, std::move(pb));
 
                 tex->SetTexID((ImTextureID)ftex);
@@ -263,9 +271,14 @@ void ImGuiHelper::processImGuiCommands(ImDrawData* commands, const ImGuiIO& io) 
                 mImGuiTextures.insert(ftex);
             } else if (tex->Status == ImTextureStatus_WantUpdates) {
                 const int size = tex->Width * tex->Height * 4;
-                Texture::PixelBufferDescriptor pb(tex->GetPixels(), size,
+                uint8_t* copy = new uint8_t[size];
+                std::memcpy(copy, tex->GetPixels(), static_cast<size_t>(size));
+                Texture::PixelBufferDescriptor pb(copy, size,
                                                 Texture::Format::RGBA,
-                                                Texture::Type::UBYTE);
+                                                Texture::Type::UBYTE,
+                                                [](void* buf, size_t, void*) {
+                                                    delete[] static_cast<uint8_t*>(buf);
+                                                });
                 filament::Texture* ftex = (filament::Texture*)tex->TexID;
                 ftex->setImage(*mEngine, 0, std::move(pb));
                 tex->SetStatus(ImTextureStatus_OK);
@@ -283,6 +296,8 @@ void ImGuiHelper::processImGuiCommands(ImDrawData* commands, const ImGuiIO& io) 
 
     mHasSynced = false;
     auto& rcm = mEngine->getRenderableManager();
+
+
 
     // Avoid rendering when minimized and scale coordinates for retina displays.
     int fbwidth = (int)(io.DisplaySize.x * io.DisplayFramebufferScale.x);

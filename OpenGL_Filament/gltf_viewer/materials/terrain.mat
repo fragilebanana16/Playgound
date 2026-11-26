@@ -1,0 +1,25 @@
+material {
+    name : terrain,
+    shadingModel : lit,
+    blending : opaque,
+    requires : [ uv0 ],
+
+    // 地形专用：一张卫星影像铺满整块地表。
+    // 法线来自顶点（DEM 中央差分算的），所以这里不要求切线 —— Filament 会
+    // 从顶点法线导出切线框，省掉一份切线数据（3.7M 顶点 × 8 字节很值）。
+    parameters : [
+        { type : sampler2d, name : albedo },
+        { type : float,     name : roughness },
+        { type : float,     name : metallic }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec3 c = texture(materialParams_albedo, getUV0()).rgb;
+        material.baseColor = float4(c, 1.0);
+        material.roughness = materialParams.roughness;
+        material.metallic  = materialParams.metallic;
+    }
+}
