@@ -1,5 +1,244 @@
 
 
+
+
+### 多余属性检查
+赋值多给属性时的报错
+```
+interface Config {
+  port: number;
+}
+
+// 假设没有多余属性检查：
+const myConfig: Config = {
+  port: 8080,
+  prot: 3000 // 拼写错误（把 port 写成了 prot）报错
+};
+```
+
+### 型变（variance）
+讨论的是：当两个类型之间有"子类型"关系时，由它们组合出来的复杂类型（数组、函数、泛型等）之间是什么关系
+### 混入
+用函数接收一个父类，返回一个扩展了该父类的新类。
+```
+// 定义一个类型，用来约束被混入的类必须具有什么能力
+type Constructor = new (...args: any[]) => {};
+
+// 这是一个混入（Mixin）：传入一个基类，返回一个带有了 fly 方法的新类
+function Flyable<T extends Constructor>(Base: T) {
+  return class extends Base {
+    fly() {
+      console.log("Flying!");
+    }
+  };
+}
+
+```
+### 类是结构化类型
+只看结构是否一致
+```
+class User {
+  name: string = "Tom";
+}
+
+class Person {
+  name: string = "Tom";
+}
+
+let u: User = new Person(); // ✅ 合法！
+let p: Person = new User(); // ✅ 合法！
+```
+
+### 接口是对结构建模，抽象类对类建模
+接口是纯静态的、编译期存在的概念。它不产生任何 JavaScript 代码，只关心结构
+抽象类不仅规定了“结构”，还规定了继承关系、内部状态（属性）、以及具体的行为（方法实现）
+
+### type和interface区别
+在大多数日常场景（描述对象结构）下，两者确实可以互换
+```
+// interface：用 extends 继承
+interface A { a: string }
+interface B extends A { b: number }
+
+// type：用交叉类型 &
+type A2 = { a: string }
+type B2 = A2 & { b: number }
+```
+- 类型别名（type）的右边可以是任意类型表达式；而 interface 的右边只能是“对象类型”或“函数类型”这类==结构==
+
+```
+// ❌ 以下都不行
+interface E = string | number;
+interface F = [string, number];
+interface G = keyof A;
+```
+- interface extends 会进行严格的“类型兼容性检查”
+```
+interface A { bad(x: number): string }
+interface B extends A { bad(x: string): string } // ❌ 直接报错,因为子类参数不兼容，应该是number|string
+```
+- interface可声明合并
+```
+interface Fn {
+  call(x: number): void;
+}
+
+interface Fn {
+  call(x: string): void;
+}
+
+// 相当于：
+// interface Fn {
+//   call(x: number): void;
+//   call(x: string): void;
+// }
+
+type User = {
+  name: string;
+};
+
+// ❌ 直接报错：Duplicate identifier 'User'.
+type User = {
+  age: number;
+};
+```
+
+
+
+
+### 把 this 当作类型使用
+典型场景 链式调用与继承
+```
+class Animal {
+  // 返回 this 类型，而不是 Animal
+  eat(): this {
+    console.log("eating");
+    return this;
+  }
+}
+
+class Cat extends Animal {
+  meow(): void {
+    console.log("meow");
+  }
+}
+
+const cat = new Cat();
+cat.eat().meow(); // ✅ 正常
+// 因为 eat() 返回的是 this，在 cat 上调用时 this 就是 Cat
+```
+
+
+
+### 子类覆盖父类方法
+
+| 要点             | 说明                           |
+| :--------------- | :----------------------------- |
+| 签名兼容         | 参数类型、返回值类型需兼容父类 |
+| 访问级别         | 不能比父类更严格               |
+| `super.method()` | 调用父类实现                   |
+| `override`       | 推荐开启 `noImplicitOverride`  |
+|                  |                                |
+
+### 交叉（&）和联合（|）
+
+```
+type A = { a: string }
+type B = { b: number }
+
+let x: A | B
+
+x = { a: "hi" }        // ✅ 是 A
+x = { b: 1 }           // ✅ 是 B
+x = { a: "hi", b: 1 }  // ✅ 同时满足也行
+x = { c: true }        // ❌ 既不是 A 也不是 B
+
+type A = { a: string }
+type B = { b: number }
+=============================================================
+type C = A & B
+
+const c: C = { a: "hi", b: 1 }   // ✅ 必须同时有 a 和 b
+const d: C = { a: "hi" }         // ❌ 缺 b
+```
+### 两个类型参数
+```
+type Mapper = {
+  <T, U>(arr: T[], fn: (item: T) => U): U[]
+}
+
+const map: Mapper = (arr, fn) => {
+  const result = []
+  for (const item of arr) {
+    result.push(fn(item))
+  }
+  return result
+}
+
+const lengths = map(["a", "bb"], s => s.length)
+// T 推断为 string，U 推断为 number，返回 number[]
+```
+### 泛型在调用签名与泛型在类型别名
+```
+type Fn = {
+  <T>(x: T): T
+}
+
+type Fn<T> = {
+  (x: T): T
+}
+```
+签名里 <T>：每次调用时推断/指定，调用方决定类型，适合一个函数适配多种类型。
+外层 <T>：声明类型时就要确定，使用方先绑定类型，之后所有签名共享这个 T
+
+
+### 函数内的属性
+```
+type User = {
+  name: string
+  greet: () => void
+}
+```
+
+### 类型收窄
+ 不写检查直接调 toUpperCase() 会报错，因为 number 没有这个方法
+```
+function f(x: string | number) {
+  if (typeof x === "string") {
+    return x.toUpperCase() // ✅ 收窄为 string
+  }
+  return x * 2             // ✅ 收窄为 number
+}
+```
+
+
+### 类型签名重载
+实现签名必须能兼容所有重载签名的调用情况
+```
+type Fn = {
+  (x: string): string
+  (x: number): number
+}
+
+const fn: Fn = (x: string | number): string | number => {
+  if (typeof x === "string") {
+    return x.toUpperCase()   // 返回 string
+  }
+  return x * 2               // 返回 number
+}
+```
+###  函数类型签名和箭头函数
+```
+type Fn = (x: number) => string   // 类型：没有函数体
+const fn: Fn = x => String(x)     // 值：有实现
+```
+### 函数参数this 类型
+在函数参数列表首位声明 this 类型，是 TypeScript 独有的类型声明占位符，用于在编译阶段约束函数被调用时 this 的上下文类型
+```
+function a(this: Window) { this.alert("hi") } // ✅ 约束为 Window
+a.call(window)   // ✅
+a.call(document) // ❌ document 不是 Window
+```
 ### 元组（Tuple）与数组（Array）的区别
 两者在运行时均为普通 JS 数组，但在 TS 类型系统中约束粒度不同：
 
@@ -65,3 +304,7 @@
 
 ### 基础原始类型优先使用类型推导
 对于 `boolean`、`number`、`bigint`、`string` 变量，应尽量依赖 TS 自动类型推导而非手动标注（如直接写 `let a = 1` 而非 `let a: number = 1`），这样既能减少代码冗余，也能避免用 `const` 声明时手动注解破坏字面量类型的精确推断
+
+```
+
+```

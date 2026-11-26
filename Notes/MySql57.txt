@@ -1,0 +1,10 @@
+#### 登陆
+C:\Program Files\MySQL\MySQL Server 5.7\bin
+mysql --user=root --password
+jaydean
+
+show databases;              → 列出所有数据库
+use mydb;                    → 切换到 mydb 库（当前默认库变为 mydb）
+show columns from photo;     → 查看 mydb 中 photo 表的字段结构
+describe photo;              → 同上，等价写法
+

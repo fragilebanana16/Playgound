@@ -1,3 +1,22 @@
+#### inline函数
+- 如果多个 .cpp 都包含了这个函数所在头文件，每个 .cpp 都会得到一份的定义，inline 的作用就是告诉编译器：这个函数允许在多个编译单元里各有一份相同的定义，链接时合并成一个
+- 建议编译器把函数体直接展开到调用处，省掉函数调用开销：函数调用本身有额外开销，内联展开就是为了省掉这部分
+#### 函数名后的 const = 该成员函数不会修改对象状态，因而可被 const 对象调用
+```
+class vec3 {
+public:
+    double x() const { return e[0]; } 
+};
+```
+
+####  R"X(...)X" 是什么语法
+R"X(
+#version 330
+#define SMAA_GLSL_3
+)X"
+内容是
+\n#version 330\n#define SMAA_GLSL_3\n
+
 #### constexpr 
 编译期算出来，避免运行期开销
 和 const 的区别：const 只保证"运行时不可修改"，constexpr 保证"编译期就能确定值"
@@ -12,3 +31,22 @@ struct Box {                // 普通类定义，但里面可以用 T
 template<int nrows, int ncols>
 struct mat { ... };
 mat<3, 3> m;        // 传的是整数 3, 3，非类型参数，mat<3,3>是种类型
+
+
+#### 编译期的字符串字面量拼接（只对字面量或宏展开成的字面量有效）
+"/home/xxx/assets" "/shaders/SMAA.h"两个相邻的字面量被编译器自动合并为 "/home/xxx/assets/shaders/SMAA.h"
+
+#### CMake 变量和 C++ 宏之间的"桥接"
+1. set(ASSETS_DIR ...) 只是 CMake 自己的变量
+set(ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+
+这个 ASSETS_DIR 只存在于 CMake 脚本里，C++ 代码本身看不到它。
+
+2. cmake的add_definitions("-DASSETS_DIR=...") 把它变成编译器参数
+add_definitions("-DASSETS_DIR=\"${ASSETS_DIR}\"")
+
+CMake 先把 ${ASSETS_DIR} 展开，转义的 \" 变成真正的双引号，所以最终传给编译器的是：
+-DASSETS_DIR="/home/xxx/project/assets"
+
+-D 的作用等同于在每个cpp源文件最前面加一行：
+#define ASSETS_DIR "/home/xxx/project/assets"
