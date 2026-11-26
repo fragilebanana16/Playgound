@@ -1,0 +1,11 @@
+# 1. 创建构建目录
+cd build
+
+# 2. 生成构建文件
+cmake ..
+
+# 3. 编译
+cmake --build .
+
+# 4. 运行，把 PPM 输出重定向到文件
+./raytracer > image.ppm
