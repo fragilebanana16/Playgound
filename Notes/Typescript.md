@@ -1,4 +1,123 @@
+### JS 在 TS 项目里怎么用
 
+写一个同名的 `.d.ts` 声明文件，告诉 TS 这个模块长什么样
+
+### 烙印
+
+你可能会不小心把用户 ID 传给需要订单 ID 的函数，而编译器不会报错
+
+核心思路是利用 `unique symbol` 创建一个仅存在于类型层面的私有标记
+
+### infer
+
+如果 `T` 能匹配"某个类型的数组"这个结构，就把那个"某个类型"绑定到 `U` 上。匹配成功走 `? U`，失败走 `: never`
+
+```ts
+// 提取数组元素类型
+type ElementOf<T> = T extends (infer U)[] ? U : never;
+
+type A = ElementOf<string[]>;  // string
+type B = ElementOf<number[]>;  // number
+type C = ElementOf<boolean>;   // never（不匹配数组结构）
+```
+
+### 假如写了个isString工具函数
+
+离开该函数的作用域后，无法让调用方自动细化类型
+
+```ts
+// 普通 boolean 函数：无法收窄类型
+function isStringBad(val: unknown): boolean {
+  return typeof val === "string";
+}
+
+// 类型谓词函数：可以收窄类型
+function isStringGood(val: unknown): val is string {
+  return typeof val === "string";
+}
+
+const x: unknown = "hello";
+
+if (isStringBad(x)) {
+  // x 依然是 unknown，不能调用 toUpperCase
+  // x.toUpperCase(); // 报错
+}
+
+if (isStringGood(x)) {
+  // x 被收窄为 string，可以安全调用
+  x.toUpperCase(); // 通过
+}
+```
+
+
+
+### 伴生对象
+
+TypeScript 在编译时，会把代码里的“名字”分别放进两个互不干扰的“空间”里：
+
+- **值空间 (Value Space)**：存放会在运行时真实存在的东西，比如变量、函数、对象、类（类在运行时是一个构造函数）。
+- **类型空间 (Type Space)**：存放只在编译阶段用于检查的类型，比如 `interface`、`type` 别名。这些在编译成 JavaScript 后会被完全擦除，运行时不存在。
+
+```ts
+// 1. 定义一个类型（存在于类型空间）
+interface User {
+  id: number;
+  name: string;
+}
+
+// 2. 定义一个同名的值（存在于值空间），作为“伴生对象”
+const User = {
+  // 这里可以放一些和 User 类型相关的工具函数或常量
+  create(name: string): User {
+    return { id: Math.random(), name };
+  },
+  guest: { id: 0, name: "Guest" } as User
+};
+
+// 使用：
+// 作为类型使用（Type Space）
+let u: User;
+
+// 作为值使用（Value Space），调用伴生对象的方法
+u = User.create("Alice");
+```
+
+可以定义一个 `interface User` 来描述它，同时用一个 `const User` 伴生对象来存放针对这个结构的校验函数、默认值或者工厂方法。这样代码的组织性更强，使用起来也更直观
+
+### keyof
+
+`keyof T` 返回 **T 所有属性名（键）组成的联合类型**，每个键是**字符串字面量类型**
+
+```
+interface Person {
+  name: string;
+  age: number;
+}
+
+type K = keyof Person;
+// 等价于 "name" | "age"
+```
+
+
+
+### 键入（索引访问类型）
+
+与通过方括号访问对象属性值非常像，只不过作用在**类型**层面，用来获取某个属性对应的类型
+
+在处理前后端数据格式上方便**在 TS 里可以用“键入”从已有类型中精确提取字段类型，避免重复定义**
+
+```ts
+type Person = {
+  age: number;
+  name: string;
+};
+
+// 获取 age 属性的类型
+type AgeType = Person['age']; // number
+
+// 也可以传入联合类型
+type NameOrAge = Person['name' | 'age']; // string | number
+```
 
 
 
