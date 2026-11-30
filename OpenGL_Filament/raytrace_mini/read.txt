@@ -8,4 +8,4 @@ cmake ..
 cmake --build .
 
 # 4. 运行，把 PPM 输出重定向到文件
-Debug/raytracer.exe > image.ppm
+"Debug/raytracer.exe" > image.ppm
