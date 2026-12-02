@@ -151,9 +151,6 @@ static void setupVertices(void)
     glBufferData(GL_ARRAY_BUFFER, sizeof(PLANE_TEXCOORDS), PLANE_TEXCOORDS, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, vbo[3]);
     glBufferData(GL_ARRAY_BUFFER, sizeof(PLANE_NORMALS), PLANE_NORMALS, GL_STATIC_DRAW);
-
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
 void prepForSkyBoxRender() {
@@ -303,6 +300,7 @@ static void init(GLFWwindow* window)
     skyboxTexture = Utils::loadCubeMap("cubeMap");
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
 
+    createReflectRefractBuffers(window);
     (void)window;
 }
 
@@ -310,18 +308,60 @@ static void display(GLFWwindow* window, double currentTime)
 {
     (void)currentTime;
 
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
     glfwGetFramebufferSize(window, &width, &height);
     aspect = (height > 0) ? (float)width / (float)height : 1.0f;
     pMat = glm::perspective(toRadians(60.0f), aspect, 0.1f, 1000.0f);
 
-    vMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -cameraHeight, 0.0f))
-         * glm::rotate(glm::mat4(1.0f), toRadians(cameraPitch), glm::vec3(1.0f, 0.0f, 0.0f));
+//    vMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -cameraHeight, 0.0f))
+//         * glm::rotate(glm::mat4(1.0f), toRadians(cameraPitch), glm::vec3(1.0f, 0.0f, 0.0f));
 
-    glBindVertexArray(vao[0]);
+//    glBindVertexArray(vao[0]);
 
+	// render reflection scene to reflection buffer ------------------------------------
+	if (cameraHeight > surfacePlaneHeight) {
+		vMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -(surfacePlaneHeight - cameraHeight), 0.0f))
+			* glm::rotate(glm::mat4(1.0f), toRadians(-cameraPitch), glm::vec3(1.0f, 0.0f, 0.0f));
+
+		glBindFramebuffer(GL_FRAMEBUFFER, reflectFrameBuffer);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		glClear(GL_COLOR_BUFFER_BIT);
+		prepForSkyBoxRender();
+		glEnable(GL_CULL_FACE);
+		glFrontFace(GL_CCW);	// cube is CW, but we are viewing the inside
+		glDisable(GL_DEPTH_TEST);
+		glDrawArrays(GL_TRIANGLES, 0, 36);
+		glEnable(GL_DEPTH_TEST);
+	}
+    
+    // render refraction scene to refraction buffer ----------------------------------------
+	vMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -(-(surfacePlaneHeight - cameraHeight)), 0.0f))
+		* glm::rotate(glm::mat4(1.0f), toRadians(cameraPitch), glm::vec3(1.0f, 0.0f, 0.0f));
+
+	glBindFramebuffer(GL_FRAMEBUFFER, refractFrameBuffer);
+	glClear(GL_DEPTH_BUFFER_BIT);
+	glClear(GL_COLOR_BUFFER_BIT);
+	
+	if (cameraHeight >= surfacePlaneHeight) {
+		prepForFloorRender();
+		glEnable(GL_DEPTH_TEST);
+		glDepthFunc(GL_LEQUAL);
+		glDrawArrays(GL_TRIANGLES, 0, 6);
+	}
+	else {
+		prepForSkyBoxRender();
+		glEnable(GL_CULL_FACE);
+		glFrontFace(GL_CCW);	// cube is CW, but we are viewing the inside
+		glDisable(GL_DEPTH_TEST);
+		glDrawArrays(GL_TRIANGLES, 0, 36);
+		glEnable(GL_DEPTH_TEST);
+	}
+    
+	// now render the entire scene ########################################################
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glClear(GL_DEPTH_BUFFER_BIT);
+	glClear(GL_COLOR_BUFFER_BIT);
+    
     // ------------------------------------------------------------------
     // draw cube map
     // ------------------------------------------------------------------
@@ -337,7 +377,12 @@ static void display(GLFWwindow* window, double currentTime)
     // draw water top (surface)
     // ------------------------------------------------------------------
     prepForTopSurfaceRender();
-
+    
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, reflectTextureId);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, refractTextureId);
+    
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
 
@@ -358,8 +403,6 @@ static void display(GLFWwindow* window, double currentTime)
 
     glFrontFace(GL_CCW);
     glDrawArrays(GL_TRIANGLES, 0, 6);
-
-    glBindVertexArray(0);
 }
 
 static void drawImGui()

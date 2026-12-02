@@ -27,6 +27,7 @@ uniform Material material;
 uniform mat4 mv_matrix;
 uniform mat4 proj_matrix;
 uniform mat4 norm_matrix;
+uniform int isAbove;
 
 void main(void)
 {	varyingVertPos = (mv_matrix * vec4(position,1.0)).xyz;

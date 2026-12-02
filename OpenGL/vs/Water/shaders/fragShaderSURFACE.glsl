@@ -3,7 +3,12 @@
 in vec3 varyingNormal;
 in vec3 varyingLightDir;
 in vec3 varyingVertPos;
+in vec2 tc;
+in vec4 glp;
 out vec4 color;
+
+layout (binding=0) uniform sampler2D reflectTex;
+layout (binding=1) uniform sampler2D refractTex;
 
 struct PositionalLight
 {	vec4 ambient;  
@@ -25,12 +30,7 @@ uniform Material material;
 uniform mat4 mv_matrix;	 
 uniform mat4 proj_matrix;
 uniform mat4 norm_matrix;
-
-vec3 checkerboard(vec2 tc)
-{	float tileScale = 8.0;
-	float tile = mod(floor(tc.x * tileScale) + floor(tc.y * tileScale), 2.0);
-	return tile * vec3(1,1,1);
-}
+uniform int isAbove;
 
 void main(void)
 {	// normalize the light, normal, and view vectors:
@@ -51,6 +51,18 @@ void main(void)
 	vec3 ambient = ((globalAmbient * material.ambient) + (light.ambient * material.ambient)).xyz;
 	vec3 diffuse = light.diffuse.xyz * material.diffuse.xyz * max(cosTheta,0.0);
 	vec3 specular = light.specular.xyz * material.specular.xyz * pow(max(cosPhi,0.0), material.shininess);
+	
+	vec4 mixColor, reflectColor, refractColor, blueColor;
 
-	color = vec4((vec3(0.0, 0.25, 0.5) * (ambient + diffuse) + specular), 1.0);
+	if (isAbove == 1)
+	{	refractColor = texture(refractTex, (vec2(glp.x,glp.y))/(2.0*glp.w)+0.5);
+		reflectColor = texture(reflectTex, (vec2(glp.x,-glp.y))/(2.0*glp.w)+0.5);
+		mixColor = (0.2 * refractColor) + (1.0 * reflectColor);
+	}
+	else
+	{	refractColor = texture(refractTex, (vec2(glp.x,glp.y))/(2.0*glp.w)+0.5);
+		blueColor = vec4(0.0, 0.25, 1.0, 1.0);
+		mixColor = (0.5 * blueColor) + (0.6 * refractColor);
+	}
+	color = vec4((mixColor.xyz * (ambient + diffuse) + 0.75*specular), 1.0);
 }
