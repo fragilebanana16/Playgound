@@ -52,7 +52,7 @@ glm::mat4 pMat, vMat, mMat, mvMat, invTrMat;
 GLuint skyboxTexture;
 
 glm::vec3 lightLoc = glm::vec3(0.0f, 4.0f, -8.0f);
-GLuint globalAmbLoc, ambLoc, diffLoc, specLoc, posLoc, mambLoc, mdiffLoc, mspecLoc, mshiLoc;
+GLuint globalAmbLoc, ambLoc, diffLoc, specLoc, posLoc, mambLoc, mdiffLoc, mspecLoc, mshiLoc, aboveLoc;
 glm::vec3 currentLightPos, transformed;
 float lightPos[3];
 
@@ -67,6 +67,11 @@ float matAmb[4] = { 0.5f, 0.6f, 0.8f, 1.0f };
 float matDif[4] = { 0.8f, 0.9f, 1.0f, 1.0f };
 float matSpe[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 float matShi = 250.0f;
+
+GLuint refractTextureId;
+GLuint reflectTextureId;
+GLuint refractFrameBuffer;
+GLuint reflectFrameBuffer;
 
 static void installLights(glm::mat4 vMatrix, GLuint renderingProgram)
 {
@@ -151,6 +156,137 @@ static void setupVertices(void)
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+void prepForSkyBoxRender() {
+	glUseProgram(renderingProgramCubeMap);
+
+	vLoc = glGetUniformLocation(renderingProgramCubeMap, "v_matrix");
+	projLoc = glGetUniformLocation(renderingProgramCubeMap, "p_matrix");
+
+	glUniformMatrix4fv(vLoc, 1, GL_FALSE, glm::value_ptr(vMat));
+	glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(0);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, skyboxTexture);
+}
+
+void prepForTopSurfaceRender() {
+	glUseProgram(renderingProgramSURFACE);
+
+	mvLoc = glGetUniformLocation(renderingProgramSURFACE, "mv_matrix");
+	projLoc = glGetUniformLocation(renderingProgramSURFACE, "proj_matrix");
+	nLoc = glGetUniformLocation(renderingProgramSURFACE, "norm_matrix");
+	aboveLoc = glGetUniformLocation(renderingProgramSURFACE, "isAbove");
+
+	mMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, surfacePlaneHeight, 0.0f));
+	mvMat = vMat * mMat;
+	invTrMat = glm::transpose(glm::inverse(mvMat));
+
+	currentLightPos = glm::vec3(lightLoc.x, lightLoc.y, lightLoc.z);
+	installLights(vMat, renderingProgramSURFACE);
+
+	glUniformMatrix4fv(mvLoc, 1, GL_FALSE, glm::value_ptr(mvMat));
+	glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
+	glUniformMatrix4fv(nLoc, 1, GL_FALSE, glm::value_ptr(invTrMat));
+
+	if (cameraHeight > surfacePlaneHeight)
+		glUniform1i(aboveLoc, 1);
+	else
+		glUniform1i(aboveLoc, 0);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[2]);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(1);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[3]);
+	glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(2);
+}
+
+void prepForFloorRender() {
+	glUseProgram(renderingProgramFLOOR);
+
+	mvLoc = glGetUniformLocation(renderingProgramFLOOR, "mv_matrix");
+	projLoc = glGetUniformLocation(renderingProgramFLOOR, "proj_matrix");
+	nLoc = glGetUniformLocation(renderingProgramFLOOR, "norm_matrix");
+	aboveLoc = glGetUniformLocation(renderingProgramFLOOR, "isAbove");
+
+	mMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, floorPlaneHeight, 0.0f));
+	mvMat = vMat * mMat;
+	invTrMat = glm::transpose(glm::inverse(mvMat));
+
+	currentLightPos = glm::vec3(lightLoc.x, lightLoc.y, lightLoc.z);
+	installLights(vMat, renderingProgramFLOOR);
+
+	glUniformMatrix4fv(mvLoc, 1, GL_FALSE, glm::value_ptr(mvMat));
+	glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
+	glUniformMatrix4fv(nLoc, 1, GL_FALSE, glm::value_ptr(invTrMat));
+
+	if (cameraHeight >= surfacePlaneHeight)
+		glUniform1i(aboveLoc, 1);
+	else
+		glUniform1i(aboveLoc, 0);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[2]);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(1);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[3]);
+	glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(2);
+}
+
+void createReflectRefractBuffers(GLFWwindow* window) {
+	GLuint bufferId[1];
+	glGenBuffers(1, bufferId);
+	glfwGetFramebufferSize(window, &width, &height);
+
+	// Initialize Reflect Framebuffer
+	glGenFramebuffers(1, bufferId);
+	reflectFrameBuffer = bufferId[0];
+	glBindFramebuffer(GL_FRAMEBUFFER, reflectFrameBuffer);
+	glGenTextures(1, bufferId);
+	reflectTextureId = bufferId[0];
+	glBindTexture(GL_TEXTURE_2D, reflectTextureId);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflectTextureId, 0);
+	glDrawBuffer(GL_COLOR_ATTACHMENT0);
+	glGenTextures(1, bufferId);
+	glBindTexture(GL_TEXTURE_2D, bufferId[0]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, bufferId[0], 0);
+
+	// Initialize Refract Framebuffer
+	glGenFramebuffers(1, bufferId);
+	refractFrameBuffer = bufferId[0];
+	glBindFramebuffer(GL_FRAMEBUFFER, refractFrameBuffer);
+	glGenTextures(1, bufferId);
+	refractTextureId = bufferId[0];
+	glBindTexture(GL_TEXTURE_2D, refractTextureId);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, refractTextureId, 0);
+	glDrawBuffer(GL_COLOR_ATTACHMENT0);
+	glGenTextures(1, bufferId);
+	glBindTexture(GL_TEXTURE_2D, bufferId[0]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, bufferId[0], 0);
+}
+
 static void init(GLFWwindow* window)
 {
     renderingProgramSURFACE = Utils::createShaderProgram("shaders/vertShaderSURFACE.glsl",
@@ -189,20 +325,7 @@ static void display(GLFWwindow* window, double currentTime)
     // ------------------------------------------------------------------
     // draw cube map
     // ------------------------------------------------------------------
-    glUseProgram(renderingProgramCubeMap);
-
-    vLoc    = glGetUniformLocation(renderingProgramCubeMap, "v_matrix");
-    projLoc = glGetUniformLocation(renderingProgramCubeMap, "p_matrix");
-
-    glUniformMatrix4fv(vLoc, 1, GL_FALSE, glm::value_ptr(vMat));
-    glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
-
-    glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(0);
-
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, skyboxTexture);
+	prepForSkyBoxRender();
 
     glEnable(GL_CULL_FACE);
     glFrontFace(GL_CCW);        // cube is CW, but we are viewing the inside
@@ -213,32 +336,7 @@ static void display(GLFWwindow* window, double currentTime)
     // ------------------------------------------------------------------
     // draw water top (surface)
     // ------------------------------------------------------------------
-    glUseProgram(renderingProgramSURFACE);
-
-    mvLoc   = glGetUniformLocation(renderingProgramSURFACE, "mv_matrix");
-    projLoc = glGetUniformLocation(renderingProgramSURFACE, "proj_matrix");
-    nLoc    = glGetUniformLocation(renderingProgramSURFACE, "norm_matrix");
-
-    mMat    = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, surfacePlaneHeight, 0.0f));
-    mvMat   = vMat * mMat;
-    invTrMat = glm::transpose(glm::inverse(mvMat));
-
-    currentLightPos = glm::vec3(lightLoc.x, lightLoc.y, lightLoc.z);
-    installLights(vMat, renderingProgramSURFACE);
-
-    glUniformMatrix4fv(mvLoc, 1, GL_FALSE, glm::value_ptr(mvMat));
-    glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
-    glUniformMatrix4fv(nLoc, 1, GL_FALSE, glm::value_ptr(invTrMat));
-
-    glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo[2]);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(1);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo[3]);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(2);
+    prepForTopSurfaceRender();
 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
@@ -253,32 +351,7 @@ static void display(GLFWwindow* window, double currentTime)
     // ------------------------------------------------------------------
     // draw water bottom (floor)
     // ------------------------------------------------------------------
-    glUseProgram(renderingProgramFLOOR);
-
-    mvLoc   = glGetUniformLocation(renderingProgramFLOOR, "mv_matrix");
-    projLoc = glGetUniformLocation(renderingProgramFLOOR, "proj_matrix");
-    nLoc    = glGetUniformLocation(renderingProgramFLOOR, "norm_matrix");
-
-    mMat    = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, floorPlaneHeight, 0.0f));
-    mvMat   = vMat * mMat;
-    invTrMat = glm::transpose(glm::inverse(mvMat));
-
-    currentLightPos = glm::vec3(lightLoc.x, lightLoc.y, lightLoc.z);
-    installLights(vMat, renderingProgramFLOOR);
-
-    glUniformMatrix4fv(mvLoc, 1, GL_FALSE, glm::value_ptr(mvMat));
-    glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
-    glUniformMatrix4fv(nLoc, 1, GL_FALSE, glm::value_ptr(invTrMat));
-
-    glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo[2]);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(1);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo[3]);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(2);
+    prepForFloorRender();
 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
