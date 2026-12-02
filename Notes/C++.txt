@@ -1,3 +1,18 @@
+
+
+#### 智能指针
+shared_ptr 的引用计数：拷贝/赋值时 +1，析构/重置时 -1，归零就删除对象
+#### 纯虚函数、= default默认实现
+```
+class hittable {                              // 抽象基类
+  public:
+    virtual ~hittable() = default;            // 虚析构，默认实现
+    virtual bool hit(const ray& r,            // 纯虚函数，子类必须实现
+                     double ray_tmin,
+                     double ray_tmax) const = 0; // const不修改对象
+};
+```
+
 #### inline函数
 - 如果多个 .cpp 都包含了这个函数所在头文件，每个 .cpp 都会得到一份的定义，inline 的作用就是告诉编译器：这个函数允许在多个编译单元里各有一份相同的定义，链接时合并成一个
 - 建议编译器把函数体直接展开到调用处，省掉函数调用开销：函数调用本身有额外开销，内联展开就是为了省掉这部分
