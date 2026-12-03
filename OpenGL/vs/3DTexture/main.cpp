@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <random>
 
 using namespace std;
 
@@ -87,29 +88,19 @@ void init(GLFWwindow* window);
 // 3dtextrue
 // ------------------------------------------------------------
 GLuint stripesTexture;
-const int texHeight = 210;
-const int texWidth = 210;
-const int texDepth = 210;
-double tex3Dpattern[texHeight][texWidth][texDepth];
+const int noiseHeight = 210;
+const int noiseWidth = 210;
+const int noiseDepth = 210;
+double noise[noiseHeight][noiseWidth][noiseDepth];
 
 void fillDataArray(GLubyte data[]) {
-	for (int i = 0; i<texHeight; i++) {
-		for (int j = 0; j<texWidth; j++) {
-			for (int k = 0; k<texDepth; k++) {
-				if (tex3Dpattern[i][j][k] == 1.0) {
-					// yellow color
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 0] = (GLubyte)255; //red
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 1] = (GLubyte)255; //green
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 2] = (GLubyte)0; //blue
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 3] = (GLubyte)0; //alpha
-				}
-				else {
-					// blue color
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 0] = (GLubyte)0; //red
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 1] = (GLubyte)0; //green
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 2] = (GLubyte)255; //blue
-					data[i*(texWidth*texHeight * 4) + j*(texHeight * 4) + k * 4 + 3] = (GLubyte)0; //alpha
-				}
+	for (int i = 0; i<noiseHeight; i++) {
+		for (int j = 0; j<noiseWidth; j++) {
+			for (int k = 0; k<noiseDepth; k++) {
+					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 0] = (GLubyte)(noise[i][j][k] * 255);
+					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 1] = (GLubyte)(noise[i][j][k] * 255);
+					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 2] = (GLubyte)(noise[i][j][k] * 255);
+					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 3] = (GLubyte)255;
 			}
 		}
 	}
@@ -117,7 +108,7 @@ void fillDataArray(GLubyte data[]) {
 
 int build3DTexture() {
 	GLuint textureID;
-	GLubyte* data = new GLubyte[texHeight*texWidth*texDepth * 4];
+	GLubyte* data = new GLubyte[noiseHeight*noiseWidth*noiseDepth * 4];
 
 	fillDataArray(data);
 
@@ -128,26 +119,18 @@ glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 //glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 //glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 //glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-	glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, texWidth, texHeight, texDepth);
-	glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, texWidth, texHeight, texDepth, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV, data);
+	glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, noiseWidth, noiseHeight, noiseDepth);
+	glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, noiseWidth, noiseHeight, noiseDepth, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV, data);
 
 	delete[] data;
 	return textureID;
 }
 
 void generate3Dpattern() {
-	int xStep, yStep, zStep, sumSteps;
-	for (int x = 0; x < texWidth; x++) {
-		for (int y = 0; y < texHeight; y++) {
-			for (int z = 0; z < texDepth; z++) {
-				xStep = (x / 10) % 2;
-				yStep = (y / 10) % 2;
-				zStep = (z / 10) % 2;
-				sumSteps = xStep + yStep + zStep;
-				if ((sumSteps % 2) == 0)
-					tex3Dpattern[x][y][z] = 0.0;
-				else
-					tex3Dpattern[x][y][z] = 1.0;
+	for (int x = 0; x<noiseHeight; x++) {
+		for (int y = 0; y<noiseWidth; y++) {
+			for (int z = 0; z<noiseDepth; z++) {
+					noise[x][y][z] = (double) rand() / (RAND_MAX + 1.0);
 			}
 		}
 	}
@@ -252,6 +235,7 @@ void display(GLFWwindow* window)
 
     mvLoc   = glGetUniformLocation(shaderProgram, "mv_matrix");
     projLoc = glGetUniformLocation(shaderProgram, "proj_matrix");
+    GLint timeLoc = glGetUniformLocation(shaderProgram, "uTime");
 
     glm::mat4 vMat = glm::mat4(1.0f);
     vMat = glm::translate(vMat, glm::vec3(0.0f, 0.0f, -camDist));
@@ -263,6 +247,7 @@ void display(GLFWwindow* window)
 
     glUniformMatrix4fv(mvLoc,   1, GL_FALSE, glm::value_ptr(mvMat));
     glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
+    glUniform1f(timeLoc, (float)glfwGetTime());
     
     // ===================================
     glBindVertexArray(VAO[0]);
