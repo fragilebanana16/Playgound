@@ -19,7 +19,6 @@ link_directories(${OPENGL_ROOT}/libraries/Libs)
 # ---------------- main ----------------
 add_executable(main
     main.cpp
-    ImportedModel.cpp
     ${CMAKE_CURRENT_LIST_DIR}/glad/glad.c
 )
 add_custom_command(TARGET main POST_BUILD
