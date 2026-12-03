@@ -7,14 +7,15 @@
 #include <fstream>
 #include <sstream>
 #include <string>
-
+#include "ImportedModel.h"
 using namespace std;
-
+#define numVBOs 3
 const unsigned int SCR_WIDTH  = 800;
 const unsigned int SCR_HEIGHT = 600;
 
 GLuint VAO[1];
-GLuint VBO[1];
+// GLuint VBO[1];
+GLuint vbo[numVBOs];
 GLuint shaderProgram;
 GLuint mvLoc, projLoc;
 
@@ -32,6 +33,9 @@ double lastMouseX = 0.0;
 double lastMouseY = 0.0;
 
 const float MOUSE_SENSITIVITY = 0.3f;
+
+ImportedModel dolphinObj("../../../../assets/dolphinLowPoly.obj");
+int numDolphinVertices;
 
 // ------------------------------------------------------------
 // read whole file into std::string
@@ -187,7 +191,8 @@ int main()
     }
 
     glDeleteVertexArrays(1, &VAO[0]);
-    glDeleteBuffers(1, &VBO[0]);
+    // glDeleteBuffers(1, &VBO[0]);
+    glDeleteBuffers(1, &vbo[0]);
     glDeleteProgram(shaderProgram);
 
     glfwTerminate();
@@ -267,6 +272,11 @@ void display(GLFWwindow* window)
     // ===================================
     glBindVertexArray(VAO[0]);
     
+    glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(0);
+    
+    
     glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_3D, stripesTexture);
     //    glEnable(GL_CULL_FACE);
@@ -276,7 +286,9 @@ void display(GLFWwindow* window)
     
 
     
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    //glDrawArrays(GL_TRIANGLES, 0, 36);
+    
+    glDrawArrays(GL_TRIANGLES, 0, numDolphinVertices);
 }
 
 // ------------------------------------------------------------
@@ -284,34 +296,67 @@ void display(GLFWwindow* window)
 // ------------------------------------------------------------
 void setupVertices(void)
 {
-    float vertexPositions[108] =
-    {
-        -1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f,  1.0f,  1.0f, -1.0f, -1.0f,  1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f, -1.0f,
-         1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f, -1.0f,
-         1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f, -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f,
-        -1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f,
-         1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f, -1.0f
-    };
+    // float vertexPositions[108] =
+    // {
+        // -1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,
+         // 1.0f, -1.0f, -1.0f,  1.0f,  1.0f, -1.0f, -1.0f,  1.0f, -1.0f,
+         // 1.0f, -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f, -1.0f,
+         // 1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f, -1.0f,
+         // 1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,
+        // -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f,
+        // -1.0f, -1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f,  1.0f,
+        // -1.0f, -1.0f, -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f,  1.0f,
+        // -1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f, -1.0f,
+         // 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f,
+        // -1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f,
+         // 1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f, -1.0f
+    // };
 
-    glGenVertexArrays(1, VAO);
-    glBindVertexArray(VAO[0]);
-    glGenBuffers(1, VBO);
+    // glGenVertexArrays(1, VAO);
+    // glBindVertexArray(VAO[0]);
+    // glGenBuffers(1, VBO);
 
-    glBindBuffer(GL_ARRAY_BUFFER, VBO[0]);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertexPositions), vertexPositions, GL_STATIC_DRAW);
+    // glBindBuffer(GL_ARRAY_BUFFER, VBO[0]);
+    // glBufferData(GL_ARRAY_BUFFER, sizeof(vertexPositions), vertexPositions, GL_STATIC_DRAW);
 
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(0);
+    // glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+    // glEnableVertexAttribArray(0);
 
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    // glBindVertexArray(0);
+    // glBindBuffer(GL_ARRAY_BUFFER, 0);
+    
+    numDolphinVertices = dolphinObj.getNumVertices();
+ 	std::vector<glm::vec3> vert = dolphinObj.getVertices();
+	std::vector<glm::vec2> tex = dolphinObj.getTextureCoords();
+	std::vector<glm::vec3> norm = dolphinObj.getNormals();
+
+	std::vector<float> pvalues;
+	std::vector<float> tvalues;
+	std::vector<float> nvalues;
+
+	for (int i = 0; i < numDolphinVertices; i++) {
+		pvalues.push_back((vert[i]).x);
+		pvalues.push_back((vert[i]).y);
+		pvalues.push_back((vert[i]).z);
+		tvalues.push_back((tex[i]).s);
+		tvalues.push_back((tex[i]).t);
+		nvalues.push_back((norm[i]).x);
+		nvalues.push_back((norm[i]).y);
+		nvalues.push_back((norm[i]).z);
+	}
+
+	glGenVertexArrays(1, VAO);
+	glBindVertexArray(VAO[0]);
+	glGenBuffers(numVBOs, vbo);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+	glBufferData(GL_ARRAY_BUFFER, pvalues.size() * 4, &pvalues[0], GL_STATIC_DRAW);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
+	glBufferData(GL_ARRAY_BUFFER, tvalues.size() * 4, &tvalues[0], GL_STATIC_DRAW);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[2]);
+	glBufferData(GL_ARRAY_BUFFER, nvalues.size() * 4, &nvalues[0], GL_STATIC_DRAW);
 }
 
 // ------------------------------------------------------------
