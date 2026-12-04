@@ -15,6 +15,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw_gl3.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -28,7 +29,9 @@
 static const unsigned int SCR_WIDTH  = 900;
 static const unsigned int SCR_HEIGHT = 640;
 
-static const int NOISE_SIZE     = 210;   // 3D texture resolution (N x N x N)
+static const int NOISE_SIZE     = 96;    // 3D texture resolution (N x N x N)
+                                         // rebuild cost grows with N^3:
+                                         // smooth  ~30 ms, turbulence ~160 ms (Debug)
 static const int NOISE_ZOOM_MIN = 1;
 static const int NOISE_ZOOM_MAX = 32;
 
@@ -50,12 +53,14 @@ static bool   mouseDragging = false;
 static double lastMouseX = 0.0, lastMouseY = 0.0;
 static const float MOUSE_SENSITIVITY = 0.3f;
 
-// noise data
-static std::vector<GLubyte> noiseVoxels;   // N^3 random bytes (source pattern)
+// noise data: one random value per cell (3D array, indexed [i][j][k])
+static double noise[NOISE_SIZE][NOISE_SIZE][NOISE_SIZE];
 static std::vector<GLubyte> texelBuffer;   // N^3 * RGBA staging buffer
 static unsigned noiseSeed = 1;
 static int      noiseZoom = 8;             // ImGui-controlled
 static bool     noiseDirty = true;         // rebuild the texture on next frame
+static bool     smoothN = true;        
+static bool     useTurbulence = false;     // ImGui-controlled
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -106,39 +111,95 @@ static void updateProjection(int w, int h)
 // ---------------------------------------------------------------------------
 static void generateNoise()
 {
-    noiseVoxels.resize((size_t)NOISE_SIZE * NOISE_SIZE * NOISE_SIZE);
-
     srand(noiseSeed);
-    for (int i = 0; i < (int)noiseVoxels.size(); ++i)
-        noiseVoxels[i] = (GLubyte)(rand() % 256);
+
+    for (int i = 0; i < NOISE_SIZE; ++i)
+        for (int j = 0; j < NOISE_SIZE; ++j)
+            for (int k = 0; k < NOISE_SIZE; ++k)
+                noise[i][j][k] = (double)(rand() % 256) / 255.0;
 }
 
-// Rebuild the RGBA texel buffer from the noise using the current zoom.
+// Trilinear interpolation of the random noise grid.
+// x1/y1/z1 are noise coordinates (already divided by zoom).
+static double smoothNoise(double zoom, double x1, double y1, double z1)
+{
+    // fractional part of x, y and z
+    double fractX = x1 - (int)x1;
+    double fractY = y1 - (int)y1;
+    double fractZ = z1 - (int)z1;
+
+    // neighbour values (wrap around at the edge of the used grid)
+    double x2 = x1 - 1; if (x2 < 0) x2 = round(NOISE_SIZE / zoom) - 1.0;
+    double y2 = y1 - 1; if (y2 < 0) y2 = round(NOISE_SIZE / zoom) - 1.0;
+    double z2 = z1 - 1; if (z2 < 0) z2 = round(NOISE_SIZE / zoom) - 1.0;
+
+    // interpolate the eight surrounding noise values
+    double value = 0.0;
+    value += fractX       * fractY       * fractZ       * noise[(int)x1][(int)y1][(int)z1];
+    value += (1.0 - fractX) * fractY       * fractZ       * noise[(int)x2][(int)y1][(int)z1];
+    value += fractX       * (1.0 - fractY) * fractZ       * noise[(int)x1][(int)y2][(int)z1];
+    value += (1.0 - fractX) * (1.0 - fractY) * fractZ       * noise[(int)x2][(int)y2][(int)z1];
+
+    value += fractX       * fractY       * (1.0 - fractZ) * noise[(int)x1][(int)y1][(int)z2];
+    value += (1.0 - fractX) * fractY       * (1.0 - fractZ) * noise[(int)x2][(int)y1][(int)z2];
+    value += fractX       * (1.0 - fractY) * (1.0 - fractZ) * noise[(int)x1][(int)y2][(int)z2];
+    value += (1.0 - fractX) * (1.0 - fractY) * (1.0 - fractZ) * noise[(int)x2][(int)y2][(int)z2];
+
+    return value;
+}
+
+// Sum several octaves of smooth noise (each octave is half the size of the
+// previous one).  Returns a value in the 0..255 range.
+static double turbulence(double x, double y, double z, double maxZoom)
+{
+    double sum = 0.0, zoom = maxZoom;
+    while (zoom >= 0.9)
+    {
+        sum = sum + smoothNoise(zoom, x / zoom, y / zoom, z / zoom) * zoom;
+        zoom = zoom / 2.0;
+    }
+    sum = 128.0 * sum / maxZoom;
+    return sum;
+}
+
+// Rebuild the RGBA texel buffer, sampling the smooth noise with the current zoom.
 static void rebuildTexels()
 {
     const int N = NOISE_SIZE;
-    const int zoom = noiseZoom;
+    const double zoom = noiseZoom;
 
     texelBuffer.resize((size_t)N * N * N * 4);
+    GLubyte* dst = texelBuffer.data();
 
     for (int i = 0; i < N; ++i)
     {
         for (int j = 0; j < N; ++j)
         {
-            // which noise cell this voxel belongs to
-            int si = i / zoom;
-            int sj = j / zoom;
-            int srcStart = (si * N + sj) * N;
-
             for (int k = 0; k < N; ++k)
             {
-                GLubyte v = noiseVoxels[srcStart + k / zoom];
+                double value;
+                if (useTurbulence)
+                {
+                    // turbulence() already returns 0..255, so normalise to 0..1
+                    value = turbulence((double)i, (double)j, (double)k, zoom) / 255.0;
+                }
+                else if (smoothN)
+                {
+                    value = smoothNoise(zoom,
+                                        (double)i / zoom,
+                                        (double)j / zoom,
+                                        (double)k / zoom);
+                }
+                else
+                {
+                    value = noise[i / (int)zoom][j / (int)zoom][k / (int)zoom];
+                }
+                GLubyte c = (GLubyte)(value * 255.0);
 
-                int dst = ((i * N + j) * N + k) * 4;
-                texelBuffer[dst + 0] = v;    // R
-                texelBuffer[dst + 1] = v;    // G
-                texelBuffer[dst + 2] = v;    // B
-                texelBuffer[dst + 3] = 255;  // A
+                *dst++ = c;    // R
+                *dst++ = c;    // G
+                *dst++ = c;    // B
+                *dst++ = 255;  // A
             }
         }
     }
@@ -296,6 +357,13 @@ static void drawImGui()
         noiseDirty = true;
     }
 
+    if (ImGui::Checkbox("useRandomNoise", &smoothN)) {
+        noiseDirty = true;
+    }
+
+    if (ImGui::Checkbox("useTurbulence", &useTurbulence)) {
+        noiseDirty = true;
+    }
     ImGui::Separator();
     ImGui::Text("Camera");
     ImGui::SliderFloat("Distance", &camDist, 1.5f, 20.0f, "%.2f");
