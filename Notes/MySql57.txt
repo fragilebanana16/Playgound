@@ -8,3 +8,66 @@ use mydb;                    → 切换到 mydb 库（当前默认库变为 mydb
 show columns from photo;     → 查看 mydb 中 photo 表的字段结构
 describe photo;              → 同上，等价写法
 
+#### LIKE与REGEXP
+LIKE 默认全字段匹配，REGEXP 默认包含匹配，REGEXP 默认是子串匹配，所以要限定开头或结尾时，例如 REGEXP '^abc$' 才等价于 LIKE 'abc'
+
+#### 计算字段
+字符串拼接： 使用 CONCAT() 合并多列（如 SELECT CONCAT(first_name, ' ', last_name) AS full_name）。
+算术运算： 对数值列直接做加减乘除
+函数处理： 对日期、文本或条件进行转换
+
+#### 聚合函数与函数
+聚合运行在行组上，返回单值
+并非总是扫描全表，比如B+树按顺序排列，Max/Min取最左最右即可
+
+#### 相关子查询
+子查询内部引用了外层主查询的字段，无法脱离外层查询独立运行
+
+#### 全文搜索与 LIKE / REGEXP 的区别
+不匹配所有行，预先将文本拆分成词（Token），建立词到数据行 ID 的倒排索引
+1、添加 FULLTEXT 索引、2、WHERE MATCH(title, content) AGAINST('数据库优化');
+
+##### 查询扩展
+相关性查询，从第一阶段匹配度最高的结果中，提取出现频率最高的关键词，自动加入查询条件再搜一次，把没包含原词但高度相关的记录也捞出来
+```
+SELECT * FROM articles 
+WHERE MATCH(title, content) AGAINST('数据库' WITH QUERY EXPANSION);
+```
+##### 布尔模式
+允许用逻辑运算符精确控制哪些词必须出现、哪些词必须排除
+```
+SELECT * FROM articles 
+WHERE MATCH(title, content) AGAINST('+MySQL -Oracle 优化*' IN BOOLEAN MODE);
+```
+#### 视图
+重用 SQL 与屏蔽复杂性
+#### 存储过程
+封装复杂业务
+与视图的区别：视图是虚拟表，只能包含一条 SELECT 查询，不能传参，不能写 IF/循环或增删改逻辑，像表一样用 SELECT * FROM 视图 调用
+```
+DELIMITER //  -- 1. 临时修改结束符为 //
+
+CREATE PROCEDURE get_user_order_count(
+    IN p_user_id INT,          -- 输入参数：用户ID
+    OUT p_total_orders INT     -- 输出参数：订单总数
+)
+BEGIN
+    DECLARE v_status INT DEFAULT 1;  -- 局部变量：有效状态
+
+    -- 2. 查询单行结果并赋值给输出参数
+    SELECT COUNT(*) INTO p_total_orders
+    FROM orders
+    WHERE user_id = p_user_id AND status = v_status;
+END //
+
+DELIMITER ;   -- 3. 恢复默认结束符 ;
+
+-- 调用方式：
+CALL get_user_order_count(1001, @res);
+SELECT @res;
+```
+#### 游标
+常规 SELECT 一次性返回整个结果集合，而游标允许你像编程语言里的迭代器（Iterator）一样，在结果集中每次向前推进一行，逐行读取并处理数据
+
+#### 触发器
+只响应 INSERT、UPDATE、DELETE，只有真实表支持，视图不支持
