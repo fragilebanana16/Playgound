@@ -1,46 +1,70 @@
+// ---------------------------------------------------------------------------
+// 3D Texture demo
+//
+//   A cube textured with a procedurally generated 3D noise texture.
+//   The noise is built once, but the "zoom" (how many voxels share one noise
+//   value) is exposed through ImGui and re-uploads the texture on change.
+// ---------------------------------------------------------------------------
+
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include <iostream>
+
+#include <imgui.h>
+#include <imgui_impl_glfw_gl3.h>
+
+#include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <string>
-#include <random>
+#include <vector>
 
-using namespace std;
+// ---------------------------------------------------------------------------
+// settings
+// ---------------------------------------------------------------------------
+static const unsigned int SCR_WIDTH  = 900;
+static const unsigned int SCR_HEIGHT = 640;
 
-const unsigned int SCR_WIDTH  = 800;
-const unsigned int SCR_HEIGHT = 600;
+static const int NOISE_SIZE     = 210;   // 3D texture resolution (N x N x N)
+static const int NOISE_ZOOM_MIN = 1;
+static const int NOISE_ZOOM_MAX = 32;
 
-GLuint VAO[1];
-GLuint VBO[1];
-GLuint shaderProgram;
-GLuint mvLoc, projLoc;
+// ---------------------------------------------------------------------------
+// state
+// ---------------------------------------------------------------------------
+static GLuint shaderProgram = 0;
+static GLuint vao = 0, vbo = 0;
+static GLuint noiseTexture = 0;
 
-int width, height;
-float aspect;
-glm::mat4 pMat;
+static GLint mvLoc = -1, projLoc = -1;
 
-// ---------------- camera (orbit) ----------------
-float camYaw   = 0.0f;
-float camPitch = 0.0f;
-float camDist  = 5.0f;
+static int       fbWidth = SCR_WIDTH, fbHeight = SCR_HEIGHT;
+static glm::mat4 pMat(1.0f);
 
-bool   mouseDragging = false;
-double lastMouseX = 0.0;
-double lastMouseY = 0.0;
+// orbit camera
+static float  camYaw = 0.0f, camPitch = 0.0f, camDist = 5.0f;
+static bool   mouseDragging = false;
+static double lastMouseX = 0.0, lastMouseY = 0.0;
+static const float MOUSE_SENSITIVITY = 0.3f;
 
-const float MOUSE_SENSITIVITY = 0.3f;
+// noise data
+static std::vector<GLubyte> noiseVoxels;   // N^3 random bytes (source pattern)
+static std::vector<GLubyte> texelBuffer;   // N^3 * RGBA staging buffer
+static unsigned noiseSeed = 1;
+static int      noiseZoom = 8;             // ImGui-controlled
+static bool     noiseDirty = true;         // rebuild the texture on next frame
 
-// ------------------------------------------------------------
-// read whole file into std::string
-// ------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
 static std::string readFile(const char* path)
 {
     std::ifstream file(path);
-    if (!file.is_open()) {
+    if (!file.is_open())
+    {
         std::cout << "Failed to open file: " << path << std::endl;
         return "";
     }
@@ -49,9 +73,6 @@ static std::string readFile(const char* path)
     return ss.str();
 }
 
-// ------------------------------------------------------------
-// compile one shader from source string
-// ------------------------------------------------------------
 static GLuint compileShader(GLenum type, const std::string& src, const char* debugName)
 {
     const char* srcPtr = src.c_str();
@@ -62,7 +83,8 @@ static GLuint compileShader(GLenum type, const std::string& src, const char* deb
     GLint success = 0;
     char infoLog[512];
     glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
-    if (!success) {
+    if (!success)
+    {
         glGetShaderInfoLog(shader, 512, NULL, infoLog);
         std::cout << "SHADER COMPILE FAILED [" << debugName << "]\n" << infoLog << std::endl;
         glDeleteShader(shader);
@@ -71,205 +93,89 @@ static GLuint compileShader(GLenum type, const std::string& src, const char* deb
     return shader;
 }
 
-// ------------------------------------------------------------
-// forward declarations
-// ------------------------------------------------------------
-void framebuffer_size_callback(GLFWwindow* window, int width, int height);
-void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
-void cursor_position_callback(GLFWwindow* window, double xpos, double ypos);
-void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
-void processInput(GLFWwindow* window);
-void display(GLFWwindow* window);
-void setupVertices(void);
-void init(GLFWwindow* window);
-
-
-// ------------------------------------------------------------
-// 3dtextrue
-// ------------------------------------------------------------
-GLuint stripesTexture;
-const int noiseHeight = 210;
-const int noiseWidth = 210;
-const int noiseDepth = 210;
-double noise[noiseHeight][noiseWidth][noiseDepth];
-
-void fillDataArray(GLubyte data[]) {
-	for (int i = 0; i<noiseHeight; i++) {
-		for (int j = 0; j<noiseWidth; j++) {
-			for (int k = 0; k<noiseDepth; k++) {
-					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 0] = (GLubyte)(noise[i][j][k] * 255);
-					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 1] = (GLubyte)(noise[i][j][k] * 255);
-					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 2] = (GLubyte)(noise[i][j][k] * 255);
-					data[i*(noiseWidth*noiseHeight * 4) + j*(noiseHeight * 4) + k * 4 + 3] = (GLubyte)255;
-			}
-		}
-	}
-}
-
-int build3DTexture() {
-	GLuint textureID;
-	GLubyte* data = new GLubyte[noiseHeight*noiseWidth*noiseDepth * 4];
-
-	fillDataArray(data);
-
-	glGenTextures(1, &textureID);
-	glBindTexture(GL_TEXTURE_3D, textureID);
-glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-//glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-//glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-//glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-//glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-	glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, noiseWidth, noiseHeight, noiseDepth);
-	glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, noiseWidth, noiseHeight, noiseDepth, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV, data);
-
-	delete[] data;
-	return textureID;
-}
-
-void generate3Dpattern() {
-	for (int x = 0; x<noiseHeight; x++) {
-		for (int y = 0; y<noiseWidth; y++) {
-			for (int z = 0; z<noiseDepth; z++) {
-					noise[x][y][z] = (double) rand() / (RAND_MAX + 1.0);
-			}
-		}
-	}
-}
-
-// ------------------------------------------------------------
-// main
-// ------------------------------------------------------------
-int main()
+static void updateProjection(int w, int h)
 {
-    glfwInit();
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-    GLFWwindow* window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "Cube - Mouse Orbit", NULL, NULL);
-    if (window == NULL) { glfwTerminate(); return -1; }
-    glfwMakeContextCurrent(window);
-    glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
-    glfwSetMouseButtonCallback(window, mouse_button_callback);
-    glfwSetCursorPosCallback(window, cursor_position_callback);
-    glfwSetScrollCallback(window, scroll_callback);
-
-    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
-        cout << "Failed to initialize GLAD" << endl;
-        return -1;
-    }
-
-    init(window);
-
-    while (!glfwWindowShouldClose(window))
-    {
-        processInput(window);
-        display(window);
-        glfwSwapBuffers(window);
-        glfwPollEvents();
-    }
-
-    glDeleteVertexArrays(1, &VAO[0]);
-    glDeleteBuffers(1, &VBO[0]);
-    glDeleteProgram(shaderProgram);
-
-    glfwTerminate();
-    return 0;
-}
-
-// ------------------------------------------------------------
-// init
-// ------------------------------------------------------------
-void init(GLFWwindow* window)
-{
-    // ---- load shader sources from files ----
-    std::string vsSrc = readFile("shaders/vertShader.glsl");
-    std::string fsSrc = readFile("shaders/fragShader.glsl");
-    if (vsSrc.empty() || fsSrc.empty()) {
-        std::cout << "Shader file missing. Working dir must contain shaders/cube.vert and shaders/cube.frag" << std::endl;
-        return;
-    }
-
-    GLuint vertexShader   = compileShader(GL_VERTEX_SHADER,   vsSrc, "cube.vert");
-    GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fsSrc, "cube.frag");
-    if (!vertexShader || !fragmentShader) return;
-
-    // ---- link ----
-    shaderProgram = glCreateProgram();
-    glAttachShader(shaderProgram, vertexShader);
-    glAttachShader(shaderProgram, fragmentShader);
-    glLinkProgram(shaderProgram);
-
-    GLint success = 0;
-    char infoLog[512];
-    glGetProgramiv(shaderProgram, GL_LINK_STATUS, &success);
-    if (!success) {
-        glGetProgramInfoLog(shaderProgram, 512, NULL, infoLog);
-        std::cout << "LINK FAILED\n" << infoLog << std::endl;
-    }
-    glDeleteShader(vertexShader);
-    glDeleteShader(fragmentShader);
-
-    // ---- projection ----
-    glfwGetFramebufferSize(window, &width, &height);
-    aspect = (height > 0) ? (float)width / (float)height : 1.0f;
+    fbWidth  = w;
+    fbHeight = h;
+    float aspect = (h > 0) ? (float)w / (float)h : 1.0f;
     pMat = glm::perspective(glm::radians(60.0f), aspect, 0.1f, 1000.0f);
-
-    setupVertices();
-    
-    generate3Dpattern();
-	stripesTexture = build3DTexture();
 }
 
-// ------------------------------------------------------------
-// display
-// ------------------------------------------------------------
-void display(GLFWwindow* window)
+// ---------------------------------------------------------------------------
+// noise texture
+// ---------------------------------------------------------------------------
+static void generateNoise()
 {
-    (void)window;
+    noiseVoxels.resize((size_t)NOISE_SIZE * NOISE_SIZE * NOISE_SIZE);
 
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    glUseProgram(shaderProgram);
-
-    mvLoc   = glGetUniformLocation(shaderProgram, "mv_matrix");
-    projLoc = glGetUniformLocation(shaderProgram, "proj_matrix");
-    GLint timeLoc = glGetUniformLocation(shaderProgram, "uTime");
-
-    glm::mat4 vMat = glm::mat4(1.0f);
-    vMat = glm::translate(vMat, glm::vec3(0.0f, 0.0f, -camDist));
-    vMat = glm::rotate(vMat, glm::radians(camPitch), glm::vec3(1.0f, 0.0f, 0.0f));
-    vMat = glm::rotate(vMat, glm::radians(camYaw),   glm::vec3(0.0f, 1.0f, 0.0f));
-
-    glm::mat4 mMat = glm::mat4(1.0f);
-    glm::mat4 mvMat = vMat * mMat;
-
-    glUniformMatrix4fv(mvLoc,   1, GL_FALSE, glm::value_ptr(mvMat));
-    glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
-    glUniform1f(timeLoc, (float)glfwGetTime());
-    
-    // ===================================
-    glBindVertexArray(VAO[0]);
-    
-    glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_3D, stripesTexture);
-    //    glEnable(GL_CULL_FACE);
-	//glFrontFace(GL_CCW);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    
-
-    
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    srand(noiseSeed);
+    for (int i = 0; i < (int)noiseVoxels.size(); ++i)
+        noiseVoxels[i] = (GLubyte)(rand() % 256);
 }
 
-// ------------------------------------------------------------
-// setupVertices
-// ------------------------------------------------------------
-void setupVertices(void)
+// Rebuild the RGBA texel buffer from the noise using the current zoom.
+static void rebuildTexels()
 {
-    float vertexPositions[108] =
+    const int N = NOISE_SIZE;
+    const int zoom = noiseZoom;
+
+    texelBuffer.resize((size_t)N * N * N * 4);
+
+    for (int i = 0; i < N; ++i)
+    {
+        for (int j = 0; j < N; ++j)
+        {
+            // which noise cell this voxel belongs to
+            int si = i / zoom;
+            int sj = j / zoom;
+            int srcStart = (si * N + sj) * N;
+
+            for (int k = 0; k < N; ++k)
+            {
+                GLubyte v = noiseVoxels[srcStart + k / zoom];
+
+                int dst = ((i * N + j) * N + k) * 4;
+                texelBuffer[dst + 0] = v;    // R
+                texelBuffer[dst + 1] = v;    // G
+                texelBuffer[dst + 2] = v;    // B
+                texelBuffer[dst + 3] = 255;  // A
+            }
+        }
+    }
+}
+
+static void uploadNoiseTexture()
+{
+    rebuildTexels();
+
+    glBindTexture(GL_TEXTURE_3D, noiseTexture);
+    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0,
+                    NOISE_SIZE, NOISE_SIZE, NOISE_SIZE,
+                    GL_RGBA, GL_UNSIGNED_BYTE, texelBuffer.data());
+}
+
+static void createNoiseTexture()
+{
+    glGenTextures(1, &noiseTexture);
+    glBindTexture(GL_TEXTURE_3D, noiseTexture);
+
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
+
+    // immutable storage; the contents are filled by uploadNoiseTexture()
+    glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, NOISE_SIZE, NOISE_SIZE, NOISE_SIZE);
+    uploadNoiseTexture();
+}
+
+// ---------------------------------------------------------------------------
+// geometry / shaders
+// ---------------------------------------------------------------------------
+static void setupVertices()
+{
+    static const float vertices[108] =
     {
         -1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,
          1.0f, -1.0f, -1.0f,  1.0f,  1.0f, -1.0f, -1.0f,  1.0f, -1.0f,
@@ -285,72 +191,263 @@ void setupVertices(void)
          1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f, -1.0f
     };
 
-    glGenVertexArrays(1, VAO);
-    glBindVertexArray(VAO[0]);
-    glGenBuffers(1, VBO);
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
 
-    glBindBuffer(GL_ARRAY_BUFFER, VBO[0]);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertexPositions), vertexPositions, GL_STATIC_DRAW);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
 
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, (void*)0);
     glEnableVertexAttribArray(0);
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-// ------------------------------------------------------------
-// input / callbacks
-// ------------------------------------------------------------
-void processInput(GLFWwindow* window)
+static void init(GLFWwindow* window)
 {
-    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-        glfwSetWindowShouldClose(window, true);
+    std::string vsSrc = readFile("shaders/vertShader.glsl");
+    std::string fsSrc = readFile("shaders/fragShader.glsl");
+    if (vsSrc.empty() || fsSrc.empty())
+    {
+        std::cout << "Shader files missing: run from a folder containing shaders/" << std::endl;
+        return;
+    }
+
+    GLuint vertexShader   = compileShader(GL_VERTEX_SHADER,   vsSrc, "vertShader.glsl");
+    GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fsSrc, "fragShader.glsl");
+    if (!vertexShader || !fragmentShader)
+        return;
+
+    shaderProgram = glCreateProgram();
+    glAttachShader(shaderProgram, vertexShader);
+    glAttachShader(shaderProgram, fragmentShader);
+    glLinkProgram(shaderProgram);
+
+    GLint success = 0;
+    char infoLog[512];
+    glGetProgramiv(shaderProgram, GL_LINK_STATUS, &success);
+    if (!success)
+    {
+        glGetProgramInfoLog(shaderProgram, 512, NULL, infoLog);
+        std::cout << "LINK FAILED\n" << infoLog << std::endl;
+    }
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+    mvLoc   = glGetUniformLocation(shaderProgram, "mv_matrix");
+    projLoc = glGetUniformLocation(shaderProgram, "proj_matrix");
+
+    int w = 0, h = 0;
+    glfwGetFramebufferSize(window, &w, &h);
+    updateProjection(w, h);
+
+    setupVertices();
+
+    generateNoise();
+    createNoiseTexture();
 }
 
-void framebuffer_size_callback(GLFWwindow* window, int w, int h)
+// ---------------------------------------------------------------------------
+// rendering
+// ---------------------------------------------------------------------------
+static void display()
+{
+    glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    glUseProgram(shaderProgram);
+
+    glm::mat4 view = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -camDist));
+    view = glm::rotate(view, glm::radians(camPitch), glm::vec3(1.0f, 0.0f, 0.0f));
+    view = glm::rotate(view, glm::radians(camYaw),   glm::vec3(0.0f, 1.0f, 0.0f));
+
+    glUniformMatrix4fv(mvLoc,   1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, noiseTexture);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+
+    glBindVertexArray(vao);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glBindVertexArray(0);
+}
+
+// ---------------------------------------------------------------------------
+// ImGui
+// ---------------------------------------------------------------------------
+static void drawImGui()
+{
+    ImGui::SetNextWindowSize(ImVec2(300, 0), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Controls");
+
+    ImGui::Text("3D texture noise");
+    if (ImGui::SliderInt("Noise zoom", &noiseZoom, NOISE_ZOOM_MIN, NOISE_ZOOM_MAX))
+        noiseDirty = true;
+
+    if (ImGui::Button("Randomize"))
+    {
+        ++noiseSeed;
+        generateNoise();
+        noiseDirty = true;
+    }
+
+    ImGui::Separator();
+    ImGui::Text("Camera");
+    ImGui::SliderFloat("Distance", &camDist, 1.5f, 20.0f, "%.2f");
+    if (ImGui::Button("Reset view"))
+    {
+        camYaw = 0.0f;
+        camPitch = 0.0f;
+        camDist = 5.0f;
+    }
+
+    ImGui::Separator();
+    ImGui::Text("Drag: orbit    Wheel: zoom");
+    ImGui::Text("Noise texture: %d^3", NOISE_SIZE);
+
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------------------
+// input callbacks
+// ---------------------------------------------------------------------------
+static void framebuffer_size_callback(GLFWwindow* window, int width, int height)
 {
     (void)window;
-    glViewport(0, 0, w, h);
-    aspect = (h > 0) ? (float)w / (float)h : 1.0f;
-    pMat = glm::perspective(glm::radians(60.0f), aspect, 0.1f, 1000.0f);
+    glViewport(0, 0, width, height);
+    updateProjection(width, height);
 }
 
-void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
+static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
 {
-    (void)mods;
-    if (button == GLFW_MOUSE_BUTTON_LEFT) {
-        if (action == GLFW_PRESS) {
+    // ImGui installs its own callbacks first; forward so the UI still works.
+    ImGui_ImplGlfw_MouseButtonCallback(window, button, action, mods);
+    if (ImGui::GetIO().WantCaptureMouse)
+        return;
+
+    if (button == GLFW_MOUSE_BUTTON_LEFT)
+    {
+        if (action == GLFW_PRESS)
+        {
             mouseDragging = true;
             glfwGetCursorPos(window, &lastMouseX, &lastMouseY);
-        } else if (action == GLFW_RELEASE) {
+        }
+        else if (action == GLFW_RELEASE)
+        {
             mouseDragging = false;
         }
     }
 }
 
-void cursor_position_callback(GLFWwindow* window, double xpos, double ypos)
+static void cursor_position_callback(GLFWwindow* window, double xpos, double ypos)
 {
-    (void)window;
-    if (mouseDragging) {
-        double dx = xpos - lastMouseX;
-        double dy = ypos - lastMouseY;
-        lastMouseX = xpos;
-        lastMouseY = ypos;
+    if (!mouseDragging || ImGui::GetIO().WantCaptureMouse)
+        return;
 
-        camYaw   += (float)dx * MOUSE_SENSITIVITY;
-        camPitch += (float)dy * MOUSE_SENSITIVITY;
+    const double dx = xpos - lastMouseX;
+    const double dy = ypos - lastMouseY;
+    lastMouseX = xpos;
+    lastMouseY = ypos;
 
-        if (camPitch >  89.0f) camPitch =  89.0f;
-        if (camPitch < -89.0f) camPitch = -89.0f;
-    }
+    camYaw   += (float)dx * MOUSE_SENSITIVITY;
+    camPitch += (float)dy * MOUSE_SENSITIVITY;
+    camPitch  = glm::clamp(camPitch, -89.0f, 89.0f);
 }
 
-void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
+static void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
 {
-    (void)window;
-    (void)xoffset;
+    ImGui_ImplGlfw_ScrollCallback(window, xoffset, yoffset);
+    if (ImGui::GetIO().WantCaptureMouse)
+        return;
+
     camDist -= (float)yoffset * 0.5f;
-    if (camDist < 0.5f)  camDist = 0.5f;
-    if (camDist > 50.0f) camDist = 50.0f;
+    if (camDist < 1.5f)  camDist = 1.5f;
+    if (camDist > 20.0f) camDist = 20.0f;
+}
+
+static void processInput(GLFWwindow* window)
+{
+    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+        glfwSetWindowShouldClose(window, true);
+}
+
+// ---------------------------------------------------------------------------
+// main
+// ---------------------------------------------------------------------------
+int main()
+{
+    glfwInit();
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
+    GLFWwindow* window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "3D Texture", NULL, NULL);
+    if (window == NULL)
+    {
+        std::cout << "Failed to create GLFW window" << std::endl;
+        glfwTerminate();
+        return -1;
+    }
+
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);
+    glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
+
+    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
+    {
+        std::cout << "Failed to initialize GLAD" << std::endl;
+        glfwTerminate();
+        return -1;
+    }
+
+    ImGui::CreateContext();
+    ImGui_ImplGlfwGL3_Init(window, true);
+    ImGui::StyleColorsDark();
+
+    // Install our camera callbacks after ImGui and forward events to it,
+    // otherwise ImGui (installed later) would silently replace them.
+    glfwSetMouseButtonCallback(window, mouse_button_callback);
+    glfwSetCursorPosCallback(window, cursor_position_callback);
+    glfwSetScrollCallback(window, scroll_callback);
+
+    init(window);
+
+    while (!glfwWindowShouldClose(window))
+    {
+        processInput(window);
+
+        ImGui_ImplGlfwGL3_NewFrame();
+        drawImGui();
+
+        if (noiseDirty)
+        {
+            uploadNoiseTexture();
+            noiseDirty = false;
+        }
+
+        display();
+
+        ImGui::Render();
+        ImGui_ImplGlfwGL3_RenderDrawData(ImGui::GetDrawData());
+
+        glfwSwapBuffers(window);
+        glfwPollEvents();
+    }
+
+    ImGui_ImplGlfwGL3_Shutdown();
+    ImGui::DestroyContext();
+
+    glDeleteTextures(1, &noiseTexture);
+    glDeleteProgram(shaderProgram);
+    glDeleteBuffers(1, &vbo);
+    glDeleteVertexArrays(1, &vao);
+
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 0;
 }

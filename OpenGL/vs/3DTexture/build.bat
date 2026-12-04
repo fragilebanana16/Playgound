@@ -6,7 +6,7 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 cls
 
-if not exist "build\triangle.vcxproj" (
+if not exist "build\main.vcxproj" (
     echo [DEBUG] 未检测到工程结构，准备执行首次配置...
     if not exist "build" mkdir build
     cd /d "%~dp0build"
@@ -33,7 +33,7 @@ echo [DEBUG] 启动程序...
 if exist "%~dp0bin\Debug\main_d.exe" (
     cd /d "%~dp0bin\Debug"
     :: 在独立窗口中运行 exe，并等待其结束；关闭该窗口不会影响本脚本
-    start "triangle_d" /wait main_d.exe
+    start "main_d" /wait main_d.exe
     echo.
     echo [DEBUG] 程序运行结束，返回码: !errorlevel!
 ) else (
