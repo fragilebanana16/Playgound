@@ -22,7 +22,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
+#include "HalfSphere.h"
 // ---------------------------------------------------------------------------
 // settings
 // ---------------------------------------------------------------------------
@@ -39,7 +39,6 @@ static const int NOISE_ZOOM_MAX = 32;
 // state
 // ---------------------------------------------------------------------------
 static GLuint shaderProgram = 0;
-static GLuint vao = 0, vbo = 0;
 static GLuint noiseTexture = 0;
 
 static GLint mvLoc = -1, projLoc = -1;
@@ -57,10 +56,18 @@ static const float MOUSE_SENSITIVITY = 0.3f;
 static double noise[NOISE_SIZE][NOISE_SIZE][NOISE_SIZE];
 static std::vector<GLubyte> texelBuffer;   // N^3 * RGBA staging buffer
 static unsigned noiseSeed = 1;
-static int      noiseZoom = 8;             // ImGui-controlled
+static int      noiseZoom = 4;             // ImGui-controlled
 static bool     noiseDirty = true;         // rebuild the texture on next frame
 static bool     smoothN = true;        
 static bool     useTurbulence = false;     // ImGui-controlled
+
+#define numVAOs 1
+#define numVBOs 3
+HalfSphere halfSphere(48);
+int numSphereVertices;
+GLuint vao[numVAOs];
+GLuint vbo[numVBOs];
+
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -181,7 +188,15 @@ static void rebuildTexels()
                 if (useTurbulence)
                 {
                     // turbulence() already returns 0..255, so normalise to 0..1
-                    value = turbulence((double)i, (double)j, (double)k, zoom) / 255.0;
+                    value = turbulence((double)i, (double)j, (double)k, zoom) / 128.0;
+                    float brightness = 1.0f - (float)value;
+                    float redPortion = brightness*255.0f;
+                    float greenPortion = brightness*255.0f;
+                    float bluePortion = 1.0f*255.0f;
+                    *dst++ = (GLubyte)redPortion;    // R
+                    *dst++ = (GLubyte)greenPortion;    // G
+                    *dst++ = (GLubyte)bluePortion;    // B
+                    *dst++ = (GLubyte)0;  // A
                 }
                 else if (smoothN)
                 {
@@ -189,17 +204,22 @@ static void rebuildTexels()
                                         (double)i / zoom,
                                         (double)j / zoom,
                                         (double)k / zoom);
+                    GLubyte c = (GLubyte)(value * 255.0);
+                    *dst++ = c;    // R
+                    *dst++ = c;    // G
+                    *dst++ = c;    // B
+                    *dst++ = 255;  // A
                 }
                 else
                 {
                     value = noise[i / (int)zoom][j / (int)zoom][k / (int)zoom];
+                    GLubyte c = (GLubyte)(value * 255.0);
+                    *dst++ = c;    // R
+                    *dst++ = c;    // G
+                    *dst++ = c;    // B
+                    *dst++ = 255;  // A
                 }
-                GLubyte c = (GLubyte)(value * 255.0);
 
-                *dst++ = c;    // R
-                *dst++ = c;    // G
-                *dst++ = c;    // B
-                *dst++ = 255;  // A
             }
         }
     }
@@ -236,34 +256,39 @@ static void createNoiseTexture()
 // ---------------------------------------------------------------------------
 static void setupVertices()
 {
-    static const float vertices[108] =
-    {
-        -1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f,  1.0f,  1.0f, -1.0f, -1.0f,  1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f, -1.0f,
-         1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f, -1.0f,
-         1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f, -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f,  1.0f,
-        -1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f,  1.0f,
-        -1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f,  1.0f,
-         1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f, -1.0f
-    };
+	std::vector<int> ind = halfSphere.getIndices();
+	std::vector<glm::vec3> vert = halfSphere.getVertices();
+	std::vector<glm::vec2> tex = halfSphere.getTexCoords();
+	std::vector<glm::vec3> norm = halfSphere.getNormals();
+	numSphereVertices = halfSphere.getNumIndices();
 
-    glGenVertexArrays(1, &vao);
-    glBindVertexArray(vao);
+	std::vector<float> pvalues;
+	std::vector<float> tvalues;
+	std::vector<float> nvalues;
 
-    glGenBuffers(1, &vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+	for (int i = 0; i < halfSphere.getNumIndices(); i++) {
+		pvalues.push_back((vert[ind[i]]).x);
+		pvalues.push_back((vert[ind[i]]).y);
+		pvalues.push_back((vert[ind[i]]).z);
+		tvalues.push_back((tex[ind[i]]).x);
+		tvalues.push_back((tex[ind[i]]).y);
+		nvalues.push_back((norm[ind[i]]).x);
+		nvalues.push_back((norm[ind[i]]).y);
+		nvalues.push_back((norm[ind[i]]).z);
+	}
 
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, (void*)0);
-    glEnableVertexAttribArray(0);
+	glGenVertexArrays(1, vao);
+	glBindVertexArray(vao[0]);
+	glGenBuffers(numVBOs, vbo);
 
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+	glBufferData(GL_ARRAY_BUFFER, pvalues.size() * 4, &pvalues[0], GL_STATIC_DRAW);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
+	glBufferData(GL_ARRAY_BUFFER, tvalues.size() * 4, &tvalues[0], GL_STATIC_DRAW);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[2]);
+	glBufferData(GL_ARRAY_BUFFER, nvalues.size() * 4, &nvalues[0], GL_STATIC_DRAW);
 }
 
 static void init(GLFWwindow* window)
@@ -327,15 +352,20 @@ static void display()
     glUniformMatrix4fv(mvLoc,   1, GL_FALSE, glm::value_ptr(view));
     glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
 
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(0);
+
+	glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	glEnableVertexAttribArray(1);
+    
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, noiseTexture);
 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
-
-    glBindVertexArray(vao);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
-    glBindVertexArray(0);
+    glDrawArrays(GL_TRIANGLES, 0, numSphereVertices);
 }
 
 // ---------------------------------------------------------------------------
@@ -512,8 +542,8 @@ int main()
 
     glDeleteTextures(1, &noiseTexture);
     glDeleteProgram(shaderProgram);
-    glDeleteBuffers(1, &vbo);
-    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo[0]);
+    glDeleteVertexArrays(1, &vao[0]);
 
     glfwDestroyWindow(window);
     glfwTerminate();

@@ -28,6 +28,7 @@ add_executable(main
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_demo.cpp
     ${IMGUI_DIR}/imgui_impl_glfw_gl3.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/HalfSphere.cpp
 )
 
 add_custom_command(TARGET main POST_BUILD
