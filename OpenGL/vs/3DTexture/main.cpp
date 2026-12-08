@@ -68,7 +68,8 @@ int numSphereVertices;
 GLuint vao[numVAOs];
 GLuint vbo[numVBOs];
 
-
+float rotAmt = 0.0f;
+double prevTime = 0.0;
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -341,7 +342,7 @@ static void init(GLFWwindow* window)
 // ---------------------------------------------------------------------------
 // rendering
 // ---------------------------------------------------------------------------
-static void display()
+static void display(GLFWwindow* window, double currentTime)
 {
     glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -351,7 +352,9 @@ static void display()
     glm::mat4 view = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -camDist));
     view = glm::rotate(view, glm::radians(camPitch), glm::vec3(1.0f, 0.0f, 0.0f));
     view = glm::rotate(view, glm::radians(camYaw),   glm::vec3(0.0f, 1.0f, 0.0f));
-
+    rotAmt += (float)((currentTime - prevTime) * 0.1);
+    view = glm::rotate(view, rotAmt, glm::vec3(0.0f, 1.0f, 0.0f));
+    prevTime = currentTime;
     glUniformMatrix4fv(mvLoc,   1, GL_FALSE, glm::value_ptr(view));
     glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
 
@@ -531,7 +534,7 @@ int main()
             noiseDirty = false;
         }
 
-        display();
+        display(window, glfwGetTime());
 
         ImGui::Render();
         ImGui_ImplGlfwGL3_RenderDrawData(ImGui::GetDrawData());
