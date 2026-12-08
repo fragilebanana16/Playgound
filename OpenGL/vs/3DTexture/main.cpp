@@ -41,7 +41,7 @@ static const int NOISE_ZOOM_MAX = 32;
 static GLuint shaderProgram = 0;
 static GLuint noiseTexture = 0;
 
-static GLint mvLoc = -1, projLoc = -1;
+static GLint mvLoc = -1, projLoc = -1, dOffsetLoc = -1;
 
 static int       fbWidth = SCR_WIDTH, fbHeight = SCR_HEIGHT;
 static glm::mat4 pMat(1.0f);
@@ -70,6 +70,7 @@ GLuint vbo[numVBOs];
 
 float rotAmt = 0.0f;
 double prevTime = 0.0;
+float depth = 0.01f; // depth for 3rd dimension of 3D noise texture
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -328,7 +329,8 @@ static void init(GLFWwindow* window)
 
     mvLoc   = glGetUniformLocation(shaderProgram, "mv_matrix");
     projLoc = glGetUniformLocation(shaderProgram, "proj_matrix");
-
+    dOffsetLoc = glGetUniformLocation(shaderProgram, "d");
+    
     int w = 0, h = 0;
     glfwGetFramebufferSize(window, &w, &h);
     updateProjection(w, h);
@@ -354,10 +356,14 @@ static void display(GLFWwindow* window, double currentTime)
     view = glm::rotate(view, glm::radians(camYaw),   glm::vec3(0.0f, 1.0f, 0.0f));
     rotAmt += (float)((currentTime - prevTime) * 0.1);
     view = glm::rotate(view, rotAmt, glm::vec3(0.0f, 1.0f, 0.0f));
+    
+    depth += (float)((currentTime - prevTime) * 0.003f);// if (depth >= 0.999f) depth = 0.001f;
     prevTime = currentTime;
+    
     glUniformMatrix4fv(mvLoc,   1, GL_FALSE, glm::value_ptr(view));
     glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
-
+    glUniform1f(dOffsetLoc, depth);
+    
 	glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
 	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
 	glEnableVertexAttribArray(0);
