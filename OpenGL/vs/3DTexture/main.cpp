@@ -154,19 +154,22 @@ static double smoothNoise(double zoom, double x1, double y1, double z1)
 
     return value;
 }
-
+static double logistic(double x) {
+	double k = 0.2;  // tunable haziness of clouds - smaller values are more hazy
+	return (1.0 / (1.0 + pow(2.718, -k*x)));
+}
 // Sum several octaves of smooth noise (each octave is half the size of the
 // previous one).  Returns a value in the 0..255 range.
-static double turbulence(double x, double y, double z, double maxZoom)
-{
-    double sum = 0.0, zoom = maxZoom;
-    while (zoom >= 0.9)
-    {
-        sum = sum + smoothNoise(zoom, x / zoom, y / zoom, z / zoom) * zoom;
-        zoom = zoom / 2.0;
-    }
-    sum = 128.0 * sum / maxZoom;
-    return sum;
+static double turbulence(double x, double y, double z, double maxZoom) {
+	double sum = 0.0, zoom = maxZoom, cloudQuant;
+	while (zoom >= 0.9) {
+		sum = sum + smoothNoise(zoom, x / zoom, y / zoom, z / zoom) * zoom;
+		zoom = zoom / 2.0;
+	}
+	sum = 128.0 * sum / maxZoom;
+	cloudQuant = 130.0;  // tunable quantity of clouds
+	sum = 256.0 * logistic(sum - cloudQuant);
+	return sum;
 }
 
 // Rebuild the RGBA texel buffer, sampling the smooth noise with the current zoom.
