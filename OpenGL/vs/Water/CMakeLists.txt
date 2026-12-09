@@ -10,7 +10,9 @@ set(OPENGL_ROOT ${CMAKE_CURRENT_LIST_DIR}/../..)
 # 可执行文件输出到当前示例目录下的 bin/
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/bin)
 
-include_directories(${OPENGL_ROOT}/libraries/Include)
+include_directories(
+${CMAKE_CURRENT_LIST_DIR} 
+${OPENGL_ROOT}/libraries/Include)
 # ImGui 复用 Demo 工程里的源码（其后端已改用 glad）
 include_directories(${CMAKE_CURRENT_LIST_DIR}/../Demo/Lighting/imgui)
 link_directories(${OPENGL_ROOT}/libraries/Libs)
@@ -22,7 +24,7 @@ add_executable(water
     main.cpp
     Utils.cpp
     stb_image.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/../Demo/glad.c
+    ${CMAKE_CURRENT_LIST_DIR}/glad/glad.c
     ${IMGUI_DIR}/imgui.cpp
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_demo.cpp
