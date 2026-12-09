@@ -1,8 +1,26 @@
-#### 噪声
+#### 随机
 
-一维 y = fract(sin(x)*R)，R越大越接近伪随机*
+一维 y = fract(sin(x)**R)，R越大越接近伪随机*
 
 二维通常使用fract(sin(dot(st.xy,   vec2(-1.010,-0.970)))*  43759.169)
+
+==随机值之间没有什么相关性==
+
+#### 噪声
+
+
+x分割成它的整数部分 `i` 和小数部分 f，根据这个整数i生成一个随机值
+
+float i = floor(x);  // 整数（i 代表 integer）
+float f = fract(x);  // 小数（f 代表 fraction）
+y = fract(rand(i)*100.0); // rand: y = fract(sin(x)**R)
+
+在随机值之间插值，所以它们才被叫做 **Value Noise**
+
+
+
+
+
 
 #### IBL(Image based lighting)
 
