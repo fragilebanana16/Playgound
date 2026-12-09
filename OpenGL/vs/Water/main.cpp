@@ -77,6 +77,11 @@ const int noiseHeight = 256;
 const int noiseWidth = 256;
 const int noiseDepth = 256;
 double noise[noiseHeight][noiseWidth][noiseDepth];
+
+float depthLookup = 0.0f;
+GLuint dOffsetLoc;
+double prevTime;
+
 double smoothNoise(double zoom, double x1, double y1, double z1) {
     //get fractional part of x, y, and z
     double fractX = x1 - (int)x1;
@@ -260,6 +265,7 @@ void prepForTopSurfaceRender() {
 	projLoc = glGetUniformLocation(renderingProgramSURFACE, "proj_matrix");
 	nLoc = glGetUniformLocation(renderingProgramSURFACE, "norm_matrix");
 	aboveLoc = glGetUniformLocation(renderingProgramSURFACE, "isAbove");
+	dOffsetLoc = glGetUniformLocation(renderingProgramSURFACE, "depthOffset");
 
 	mMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, surfacePlaneHeight, 0.0f));
 	mvMat = vMat * mMat;
@@ -271,7 +277,7 @@ void prepForTopSurfaceRender() {
 	glUniformMatrix4fv(mvLoc, 1, GL_FALSE, glm::value_ptr(mvMat));
 	glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(pMat));
 	glUniformMatrix4fv(nLoc, 1, GL_FALSE, glm::value_ptr(invTrMat));
-
+	glUniform1f(dOffsetLoc, depthLookup);
 	if (cameraHeight > surfacePlaneHeight)
 		glUniform1i(aboveLoc, 1);
 	else
@@ -396,7 +402,8 @@ static void display(GLFWwindow* window, double currentTime)
     glfwGetFramebufferSize(window, &width, &height);
     aspect = (height > 0) ? (float)width / (float)height : 1.0f;
     pMat = glm::perspective(toRadians(60.0f), aspect, 0.1f, 1000.0f);
-
+	depthLookup += (currentTime - prevTime) * .05f;
+	prevTime = currentTime;
 //    vMat = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -cameraHeight, 0.0f))
 //         * glm::rotate(glm::mat4(1.0f), toRadians(cameraPitch), glm::vec3(1.0f, 0.0f, 0.0f));
 
