@@ -484,7 +484,8 @@ static void display(GLFWwindow* window, double currentTime)
     // draw water bottom (floor)
     // ------------------------------------------------------------------
     prepForFloorRender();
-
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_3D, noiseTexture);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
 

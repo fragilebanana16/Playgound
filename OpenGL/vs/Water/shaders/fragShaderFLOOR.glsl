@@ -19,7 +19,7 @@ struct Material
 	vec4 specular;  
 	float shininess;
 };
-
+layout (binding=0) uniform sampler3D noiseTex;
 uniform vec4 globalAmbient;
 uniform PositionalLight light;
 uniform Material material;
@@ -27,10 +27,30 @@ uniform mat4 mv_matrix;
 uniform mat4 proj_matrix;
 uniform mat4 norm_matrix;
 uniform int isAbove;
-
+vec3 estimateWaveNormal(float offset, float mapScale, float hScale)
+{	// estimate the normal using the noise texture
+	// by looking up three height values around this vertex
+	float h1 = (texture(noiseTex, vec3(((tc.s)    )*mapScale, 0.5, ((tc.t)+offset)*mapScale))).r * hScale;
+	float h2 = (texture(noiseTex, vec3(((tc.s)-offset)*mapScale, 0.5, ((tc.t)-offset)*mapScale))).r * hScale;
+	float h3 = (texture(noiseTex, vec3(((tc.s)+offset)*mapScale, 0.5, ((tc.t)-offset)*mapScale))).r * hScale;
+	vec3 v1 = vec3(0, h1, -1);
+	vec3 v2 = vec3(-1, h2, 1);
+	vec3 v3 = vec3(1, h3, 1);
+	vec3 v4 = v2-v1;
+	vec3 v5 = v3-v1;
+	vec3 normEst = normalize(cross(v4,v5));
+	return normEst;
+}
 vec3 checkerboard(vec2 tc)
-{	float tileScale = 64.0;
-	float tile = mod(floor(tc.x * tileScale) + floor(tc.y * tileScale), 2.0);
+{	vec3 estNcb = estimateWaveNormal(.05, 32.0, 0.05);
+
+	float distortStrength = 0.1;
+	if (isAbove != 1) distortStrength = 0.0;
+		
+	vec2 distorted = tc + estNcb.xz * distortStrength;
+
+	float tileScale = 64.0;
+	float tile = mod(floor(distorted.x * tileScale) + floor(distorted.y * tileScale), 2.0);
 	return tile * vec3(1,1,1);
 }
 
