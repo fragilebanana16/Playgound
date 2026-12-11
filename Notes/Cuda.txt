@@ -1,0 +1,20 @@
+#### NVIDIA产品
+系列是商用产品线，按用途区分：
+GeForce： 游戏显卡
+Quadro / RTX 专业版： 专业工作站
+Tesla（A100/H100/B200）： 数据中心 AI 算力卡
+Jetson / DRIVE： 边缘计算与自动驾驶
+
+架构是底层技术代数，全部以科学家命名：
+近代主流： Turing（图灵）→ Ampere（安培）→ Hopper（霍珀）/ Ada（洛夫莱斯）→ Blackwell（布莱克威尔）→ Rubin（鲁宾）
+
+#### 实际性能
+FLOPS（算力） + 显存带宽/容量（数据供给） + CUDA 软件优化（利用率） 的综合结果
+
+#### PCIe（PCI Express）总线
+独立显卡上，CPU 向 GPU 传递 OpenGL 的 Uniform 数据，底层物理通道就是 PCIe总线
+
+#### CUDA和OpenGL是一回事吗
+ CUDA、OpenCL、OpenACC 是专门为“计算”而生的工具，而 OpenGL 的本职工作是“画图”，它的计算能力是后来附加的、服务于图形管线的辅助功能
+后来，OpenGL 在 4.3 版本中加入了 Compute Shader（计算着色器）。这可以看作是对 CUDA/OpenCL 的一种回应，它允许开发者在 OpenGL 框架内执行一些通用并行计算，而不必再完全伪装成图形渲染。
+

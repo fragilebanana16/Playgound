@@ -1,5 +1,11 @@
 
-
+#### cmake与MSVC？
+名字	本质	平台
+MSVC	独立编译器	Windows
+GCC	编译器集合（含 gcc/g++）	Linux 为主
+g++	GCC 的 C++ 前端	随 GCC
+MinGW	GCC 的 Windows 移植工具链	Windows
+Clang	独立编译器（LLVM）	跨平台
 #### 智能指针
 shared_ptr 的引用计数：拷贝/赋值时 +1，析构/重置时 -1，归零就删除对象
 #### 纯虚函数、= default默认实现
