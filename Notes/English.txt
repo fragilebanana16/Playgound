@@ -19,3 +19,13 @@ displace 移动、移位、使离开原位，The sphere is displaced from the su
 pronounced 明显的、显著的、突出的，a pronounced effect 显著的效果
 
 tint 染上（某种颜色）的、带……色调的
+
+encapsulate 把……包起来 / 封装
+
+incident 事故/事件；入射（的）
+
+scatter 散射
+
+attenuate 衰减
+
+discipline 纪律；学科、专业领域；训练、管教
