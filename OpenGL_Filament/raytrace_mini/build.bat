@@ -13,6 +13,7 @@ echo [1/2] Building...
 cmake --build build --config Debug
 if errorlevel 1 (
     echo [FAILED] Build failed
+    pause
     exit /b 1
 )
 
@@ -33,6 +34,7 @@ if not exist "%EXE%" (
 "%EXE%" > image.ppm
 if errorlevel 1 (
     echo [FAILED] Run failed
+    pause
     exit /b 1
 )
 

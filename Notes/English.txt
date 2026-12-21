@@ -1,3 +1,5 @@
+arbitrary：任意的、随意的、不固定的
+
 polynomial：名词/形容词——多项式（的）
 
 yield：产生/给出（某个结果），如 yield total internal reflection  产生全内反射
