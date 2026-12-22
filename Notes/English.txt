@@ -1,3 +1,18 @@
+involved 复杂的（形容词） 牵涉其中的（形容词） 关系密切的（形容词） 纠缠紊乱的（形容词） 隐晦难懂的（形容词）
+
+infinite：infinite series（无穷级数）、infinite space（无限空间）——数学/空间上的无穷
+indefinitely：continue indefinitely（无限持续下去）、can be sampled at any time——时间上不设上限地延续
+
+displacement 位移
+
+Successive 连续的 / 相继的 / 接连的
+
+Endeavor  努力 / 尝试 / 事业
+
+Premature optimization 过早优化
+
+Heuristic 凭经验定的、不保证最优但通常够好的规则
+
 compound 形容词，复合的、由多个部分组成的
 
 arbitrary：任意的、随意的、不固定的
