@@ -1,3 +1,9 @@
+#### Axis-Aligned Bounding Boxes (AABBs)
+加速光追，AABB 是一种包围盒（轴对齐长方体）；BVH 是包围体层次结构（一棵树），它的每个节点通常就是一个 AABB
+最终 t_enter = max(各轴的 t_enter)
+最终 t_exit  = min(各轴的 t_exit)
+
+如果 t_enter <= t_exit  →  光线穿过 AABB
 #### Opengl是针孔模型
 针孔默认从相机一个点发出光线，不存在景深，而凸透镜是随机点从透镜出发，只有焦平面的清晰
 

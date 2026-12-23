@@ -1,3 +1,11 @@
+subtlety 微妙之处、不易察觉的细节
+
+numerator是分子 ，denominator是 分母
+
+Caveats 注意事项 / 告诫 / 限制条件  with the caveat that... — 但有个前提是……a few caveats — 几点注意事项 one important caveat — 一个重要提醒
+
+Abbreviation 缩写
+
 involved 复杂的（形容词） 牵涉其中的（形容词） 关系密切的（形容词） 纠缠紊乱的（形容词） 隐晦难懂的（形容词）
 
 infinite：infinite series（无穷级数）、infinite space（无限空间）——数学/空间上的无穷
