@@ -1,3 +1,6 @@
+perceptual 感知的、视觉上的（和人的感官有关）
+
+artifact 伪影、假象、人为痕迹（不是真实存在的东西）
 
 derive 推导、导出（从已知条件算出公式/结论）scheme 方案、方法、体系（一套做法）deriving a scheme 推导一套方案 schema 模式、架构、图式
 

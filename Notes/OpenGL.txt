@@ -1,3 +1,15 @@
+#### Fisher–Yates 洗牌
+static void permute(int* p, int n) {
+        for (int i = n-1; i > 0; i--) {
+            int target = random_int(0, i);
+            int tmp = p[i];
+            p[i] = p[target];
+            p[target] = tmp;
+        }
+    }
+让所有排列等概率出现（均匀分布）
+
+
 #### Axis-Aligned Bounding Boxes (AABBs)
 加速光追，AABB 是一种包围盒（轴对齐长方体）；BVH 是包围体层次结构（一棵树），它的每个节点通常就是一个 AABB
 最终 t_enter = max(各轴的 t_enter)
