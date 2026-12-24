@@ -1,0 +1,27 @@
+float random(vec2 uv) {
+    return fract(sin(dot(uv.xy, vec2(12.9898, 78.233))) * 43758.5453123);
+}
+
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    uv *= 10.0;
+
+    vec2 ipos = floor(uv);
+    vec2 fpos = fract(uv);
+
+    // 平滑插值参数（smoothstep，导数连续，减少网格感）
+    vec2 u = fpos * fpos * (3.0 - 2.0 * fpos);
+
+    // 4 个格子的随机值
+    float r00 = random(ipos + vec2(0.0, 0.0));
+    float r10 = random(ipos + vec2(1.0, 0.0));
+    float r01 = random(ipos + vec2(0.0, 1.0));
+    float r11 = random(ipos + vec2(1.0, 1.0));
+
+    // 双线性插值：先 x 后 y
+    float bottom = mix(r00, r10, u.x);
+    float top    = mix(r01, r11, u.x);
+    float rnd    = mix(bottom, top, u.y);
+
+    fragColor = vec4(vec3(rnd), 1.0);
+}
