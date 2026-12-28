@@ -1,3 +1,5 @@
+subsurface scattering（次表面散射）= 光线进入半透明物体内部，在内部散射后再从另一个点射出;eg皮肤
+
 perpendicular 垂直的（“完全垂下的”）per（完全）+ pend（垂）+ icular（的）
 
 remedy 名词 补救, 药, 药品；动词 弥补, 治疗, 挽救
