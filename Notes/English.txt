@@ -1,3 +1,12 @@
+Matte 哑光的 / 不反光的 / 无光泽的
+
+mitigate 降低影响/严重程度（常用于风险、损害、问题）
+alleviate 减轻痛苦/不适/负担（偏人文、医学、社会）
+
+Convergence 收敛
+
+canonical 标准的、典范的、规范形式的
+
 subsurface scattering（次表面散射）= 光线进入半透明物体内部，在内部散射后再从另一个点射出;eg皮肤
 
 perpendicular 垂直的（“完全垂下的”）per（完全）+ pend（垂）+ icular（的）
